@@ -186,7 +186,11 @@ function M.setup(opts)
     end
   end
 
-  dap.listeners.after.variables[plugin_id] = M.refresh
+  dap.listeners.after.variables[plugin_id] = function(session)
+    if session == dap.session() then
+      M.refresh(session)
+    end
+  end
 
   dap.listeners.after.stackTrace[plugin_id] = function(session, _, body)
     if not options.enabled then

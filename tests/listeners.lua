@@ -60,6 +60,13 @@ local function equal(actual, expected)
   assert(vim.deep_equal(actual, expected), 'expected ' .. vim.inspect(expected) .. ', got ' .. vim.inspect(actual))
 end
 
+local function deliver_variables(s, request, value)
+  local response = { variables = { { name = 'value', value = value } } }
+  equal(request.command, 'variables')
+  request.callback(nil, response)
+  dap.listeners.after.variables[plugin_id](s, nil, response, request.args, 3)
+end
+
 local results = {}
 results[#results + 1] = test('all frames request scopes', true, function(s)
   stack_trace(s, nil, { stackFrames = s.threads[1].frames })
@@ -87,11 +94,7 @@ results[#results + 1] = test('current frame while stepping', false, function(s)
     equal(#s.requests, 1)
     equal(s.requests[1].args, { frameId = frame.id })
     s.requests[1].callback(nil, { scopes = { { variablesReference = i } } })
-    local response = { variables = { { name = 'value', value = tostring(i) } } }
-    local request = s.requests[2]
-    equal(request.command, 'variables')
-    request.callback(nil, response)
-    dap.listeners.after.variables[plugin_id](s, nil, response, request.args, 3)
+    deliver_variables(s, s.requests[2], tostring(i))
     equal(rendered_values(), { 'value = ' .. i })
     s.requests = {}
   end
@@ -105,6 +108,21 @@ results[#results + 1] = test('toggle disables all frames', true, function(s)
   equal(rendered_values(), {})
   vim.cmd 'DapVirtualTextToggle'
   equal(plugin.is_enabled(), true)
+end)
+
+results[#results + 1] = test('late variables after session switch', false, function(previous)
+  local function request_variables(s)
+    s:_request_scopes(s.current_frame)
+    s.requests[1].callback(nil, { scopes = { { variablesReference = 1 } } })
+    return s.requests[2]
+  end
+
+  local pending = request_variables(previous)
+  local focused = session()
+  deliver_variables(focused, request_variables(focused), 'focused')
+  equal(rendered_values(), { 'value = focused' })
+  deliver_variables(previous, pending, 'previous')
+  equal(rendered_values(), { 'value = focused' })
 end)
 
 assert(not vim.tbl_contains(results, false), 'listener regression failed')
