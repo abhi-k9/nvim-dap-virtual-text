@@ -11,6 +11,7 @@ local api = vim.api
 
 local ts = vim.treesitter
 local tsq = ts.query
+local get_node_text = ts.get_node_text or tsq.get_node_text
 
 local is_in_node_range
 if vim.treesitter.is_in_node_range then
@@ -49,6 +50,63 @@ end
 
 local function get_query(lang, query_name)
   return (tsq.get or tsq.get_query)(lang, query_name)
+end
+
+-- CodeLLDB can report just the innermost value of a shadowed local. Match
+-- declarations and references to the same lexical binding as the stopped PC.
+local function cpp_visible_nodes(nodes, definitions, scopes, root, buf, row, col)
+  local scope_ids = {}
+  for _, scope in ipairs(scopes) do
+    scope_ids[scope:id()] = true
+  end
+  local bindings = {}
+  for name, declarations in pairs(definitions) do
+    if #declarations > 1 then
+      local by_scope = {}
+      for _, declaration in ipairs(declarations) do
+        local owner = declaration:parent()
+        while owner and not scope_ids[owner:id()] do
+          owner = owner:parent()
+        end
+        if owner then
+          by_scope[owner:id()] = by_scope[owner:id()] or declaration
+        end
+      end
+      -- Without distinct captured scopes there is no lexical evidence to
+      -- override the existing first-definition policy.
+      local first = next(by_scope)
+      if first and next(by_scope, first) then
+        bindings[name] = by_scope
+      end
+    end
+  end
+  if not next(bindings) then
+    return nodes
+  end
+
+  local function binding_at(by_scope, node, point_row, point_col)
+    while node do
+      local decl = by_scope[node:id()]
+      if decl then
+        local r, c = decl:start()
+        if r < point_row or (r == point_row and c <= point_col) then
+          return decl
+        end
+      end
+      node = node:parent()
+    end
+  end
+
+  local pc = root:descendant_for_range(row, col, row, col)
+  local active = {}
+  for name, by_scope in pairs(bindings) do
+    active[name] = binding_at(by_scope, pc, row, col)
+  end
+  return vim.tbl_filter(function(node)
+    local name = get_node_text(node, buf)
+    local by_scope = bindings[name]
+    return not by_scope or (active[name] and active[name] == binding_at(by_scope, node, node:start()))
+  end, nodes)
 end
 
 ---@class Scope
@@ -130,10 +188,22 @@ function M.set_virtual_text(stackframe, options)
   if not parser then
     return
   end
+  local variables = variables_from_scopes(stackframe.scopes, lang)
+  local stop_row = (stackframe.line or 1) - 1
+  local stop_col = 0
+  if lang == 'cpp' then
+    local line = api.nvim_buf_get_lines(buf, stop_row, stop_row + 1, false)[1] or ''
+    local indent = #(line:match '^%s*')
+    stop_col = math.min(#line, math.max(indent, (stackframe.column or 0) - 1))
+  end
   parser:parse()
   parser:for_each_tree(function(tree, ltree)
     local query = get_query(ltree:lang(), 'locals')
     if query then
+      local cpp = lang == 'cpp' and ltree == parser
+      local tree_nodes = cpp and {} or definition_nodes
+      local tree_scopes = cpp and {} or scope_nodes
+      local definitions = {}
       for _, match, _ in query:iter_matches(tree:root(), buf, 0, -1) do
         for id, nodes in pairs(match) do
           if type(nodes) ~= 'table' then
@@ -142,19 +212,32 @@ function M.set_virtual_text(stackframe, options)
           for _, node in ipairs(nodes) do
             local cap_id = query.captures[id]
             if cap_id:find('scope', 1, true) then
-              table.insert(scope_nodes, node)
+              table.insert(tree_scopes, node)
             elseif cap_id:find('definition', 1, true) then
-              table.insert(definition_nodes, node)
+              table.insert(tree_nodes, node)
+              if cpp then
+                local name = get_node_text(node, buf)
+                if variables[name] then
+                  definitions[name] = definitions[name] or {}
+                  table.insert(definitions[name], node)
+                end
+              end
             elseif options.all_references and cap_id:find('reference', 1, true) then
-              table.insert(definition_nodes, node)
+              table.insert(tree_nodes, node)
             end
           end
         end
       end
+      if cpp then
+        vim.list_extend(scope_nodes, tree_scopes)
+        vim.list_extend(
+          definition_nodes,
+          cpp_visible_nodes(tree_nodes, definitions, tree_scopes, tree:root(), buf, stop_row, stop_col)
+        )
+      end
     end
   end)
 
-  local variables = variables_from_scopes(stackframe.scopes, lang)
   local inline = options.virt_text_pos == 'inline'
   local last_scopes = last_frames[stackframe.id] and last_frames[stackframe.id].scopes or {}
   local last_variables = variables_from_scopes(last_scopes, lang)
@@ -164,7 +247,6 @@ function M.set_virtual_text(stackframe, options)
   local node_ids = {}
   for _, node in pairs(definition_nodes) do
     if node then
-      local get_node_text = vim.treesitter.get_node_text or vim.treesitter.query.get_node_text
       local name = variable_key(get_node_text(node, buf), lang)
       local var_line, var_col = node:start()
 
@@ -180,7 +262,7 @@ function M.set_virtual_text(stackframe, options)
         -- is this name really the local or is it in another scope?
         local in_scope = true
         for _, scope in ipairs(scope_nodes) do
-          if is_in_node_range(scope, var_line, var_col) and not is_in_node_range(scope, stackframe.line - 1, 0) then
+          if is_in_node_range(scope, var_line, var_col) and not is_in_node_range(scope, stop_row, stop_col) then
             in_scope = false
             break
           end
