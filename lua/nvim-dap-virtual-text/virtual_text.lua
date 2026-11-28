@@ -22,9 +22,16 @@ else
 end
 
 local hl_namespace = api.nvim_create_namespace 'nvim-dap-virtual-text'
+local marked_buffers = {}
 local reason_mark
 ---@type dap.StackFrame[]
 local last_frames = {}
+
+local function set_mark(buf, row, col, options)
+  local id = api.nvim_buf_set_extmark(buf, hl_namespace, row, col, options)
+  marked_buffers[buf] = true
+  return id
+end
 
 local function variable_key(name, lang)
   return lang == 'php' and name:gsub('^%$', '') or name
@@ -318,13 +325,7 @@ function M.set_virtual_text(stackframe, options)
       for _, virt_text in ipairs(content) do
         virt_text.node = nil
       end
-      vim.api.nvim_buf_set_extmark(
-        buf,
-        hl_namespace,
-        line,
-        0,
-        { virt_lines = { content }, virt_lines_above = options.virt_lines_above }
-      )
+      set_mark(buf, line, 0, { virt_lines = { content }, virt_lines_above = options.virt_lines_above })
     else
       local line_text = api.nvim_buf_get_lines(buf, line, line + 1, true)[1]
       local win_col = math.max(options.virt_text_win_col or 0, #line_text + 1)
@@ -334,7 +335,7 @@ function M.set_virtual_text(stackframe, options)
           virt_text[1] = virt_text[1] .. options.separator
         end
         virt_text.node = nil
-        vim.api.nvim_buf_set_extmark(buf, hl_namespace, node_range[inline and 3 or 1], node_range[inline and 4 or 2], {
+        set_mark(buf, node_range[inline and 3 or 1], node_range[inline and 4 or 2], {
           end_line = node_range[3],
           end_col = node_range[4],
           hl_mode = 'combine',
@@ -368,7 +369,7 @@ function M.render_stop_reason(stop, options)
   if options.commented then
     message = vim.bo[buf].commentstring:gsub('%%s', { ['%s'] = message })
   end
-  local id = api.nvim_buf_set_extmark(buf, hl_namespace, frame.line - 1, 0, {
+  local id = set_mark(buf, frame.line - 1, 0, {
     hl_mode = 'combine',
     virt_text = { { message, exception and 'NvimDapVirtualTextError' or 'NvimDapVirtualTextInfo' } },
     virt_text_pos = options.virt_text_pos == 'inline' and 'eol' or options.virt_text_pos,
@@ -376,14 +377,24 @@ function M.render_stop_reason(stop, options)
   reason_mark = { buf = buf, id = id }
 end
 
+local function clear_buffer(buf)
+  if api.nvim_buf_is_valid(buf) then
+    api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
+  end
+  marked_buffers[buf] = nil
+  if reason_mark and reason_mark.buf == buf then
+    reason_mark = nil
+  end
+end
+
 ---@param stackframe dap.StackFrame|nil
 function M.clear_virtual_text(stackframe)
   if stackframe then
     local buf = vim.uri_to_bufnr(vim.uri_from_fname(stackframe.source.path))
-    api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
+    clear_buffer(buf)
   else
-    for _, buf in ipairs(api.nvim_list_bufs()) do
-      api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
+    for buf in pairs(marked_buffers) do
+      clear_buffer(buf)
     end
   end
 end
