@@ -247,6 +247,15 @@ function M.setup(opts)
     end
   end
 
+  -- The stopped callback between these listeners adopts a frame from this response
+  -- and requests its scopes. Frame IDs alone cannot distinguish adjacent stops.
+  local previous_frames = setmetatable({}, { __mode = 'k' })
+  dap.listeners.before.stackTrace[plugin_id] = function(session, _, body)
+    if body and options.enabled and options.all_frames then
+      previous_frames[body] = session.current_frame or false
+    end
+  end
+
   dap.listeners.after.stackTrace[plugin_id] = function(session, _, body, request, seq)
     if not options.enabled then
       return
@@ -266,20 +275,18 @@ function M.setup(opts)
       end
     end
 
-    -- request additional stack frames for "all frames"
-    if options.all_frames then
+    if options.all_frames and body then
+      local previous = previous_frames[body]
+      previous_frames[body] = nil
+      local selected = session.current_frame
       local requested_functions = {}
-
-      if body then
-        for _, f in pairs(body.stackFrames) do
-          -- Ensure to evaluate the same function only once to avoid race conditions
-          -- since a function can be evaluated in multiple frames.
-          if not requested_functions[f.name] then
-            if not f.scopes or #f.scopes == 0 then
-              pcall(session._request_scopes, session, f)
-            end
-            requested_functions[f.name] = true
+      for _, frame in ipairs(body.stackFrames) do
+        local dap_requests_scopes = previous ~= nil and selected ~= previous and frame == selected
+        if not requested_functions[frame.name] then
+          if not dap_requests_scopes and (not frame.scopes or #frame.scopes == 0) then
+            pcall(session._request_scopes, session, frame)
           end
+          requested_functions[frame.name] = true
         end
       end
     end

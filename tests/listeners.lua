@@ -40,6 +40,7 @@ local function session()
 end
 
 local function stack_trace(s, err, body)
+  dap.listeners.before.stackTrace[plugin_id](s, err, body, { threadId = 1 }, 1)
   dap.listeners.after.stackTrace[plugin_id](s, err, body, { threadId = 1 }, 1)
 end
 
@@ -84,6 +85,41 @@ results[#results + 1] = test('all frames request scopes', true, function(s)
     table.insert(ids, request.args.frameId)
   end
   table.sort(ids)
+  equal(ids, { 41, 73 })
+end)
+results[#results + 1] = test('stopped dispatcher requests scopes once per frame', true, function(s)
+  local sent = {}
+  s.client = {
+    write = function(packet)
+      table.insert(sent, vim.json.decode(assert(packet:match '\r\n\r\n(.*)$')))
+    end,
+  }
+  s.seq = 1
+  s.message_callbacks = {}
+  s.message_requests = {}
+  s.dirty = {}
+  s.sign_group = 'listener_test'
+  s.request = Session.request
+  Session.event_stopped(s, { threadId = 1, reason = 'step', preserveFocusHint = true })
+  equal(sent[1].command, 'stackTrace')
+  Session.handle_body(
+    s,
+    vim.json.encode {
+      type = 'response',
+      command = 'stackTrace',
+      request_seq = sent[1].seq,
+      success = true,
+      body = { stackFrames = s.threads[1].frames },
+    }
+  )
+  assert(vim.wait(1000, function()
+    return #sent >= 3
+  end))
+  local ids = {}
+  for i = 2, #sent do
+    equal(sent[i].command, 'scopes')
+    table.insert(ids, sent[i].arguments.frameId)
+  end
   equal(ids, { 41, 73 })
 end)
 results[#results + 1] = test('adapter error', true, function(s)
