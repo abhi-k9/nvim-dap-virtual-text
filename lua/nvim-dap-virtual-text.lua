@@ -242,7 +242,7 @@ function M.setup(opts)
   end
 
   dap.listeners.after.variables[plugin_id] = function(session)
-    if session == dap.session() then
+    if options.enabled and session == dap.session() then
       M.refresh(session)
     end
   end

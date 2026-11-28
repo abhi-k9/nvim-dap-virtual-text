@@ -284,4 +284,37 @@ results[#results + 1] = test('old exception replies cannot label a later stop', 
   plugin.setup { show_stop_reason = true }
 end)
 
+results[#results + 1] = test('disabled variables replies skip namespace clears', false, function(s)
+  show_value(s, 'initial')
+  vim.cmd 'DapVirtualTextDisable'
+  equal(rendered_values(), {})
+
+  local buffers = {}
+  for _ = 1, 25 do
+    table.insert(buffers, vim.api.nvim_create_buf(false, true))
+  end
+  local clears = 0
+  local clear_namespace = vim.api.nvim_buf_clear_namespace
+  vim.api.nvim_buf_clear_namespace = function(...)
+    clears = clears + 1
+    return clear_namespace(...)
+  end
+  local ok, err = pcall(function()
+    for i = 1, 10 do
+      s:_request_scopes(s.current_frame)
+      s.requests[#s.requests].callback(nil, { scopes = { { variablesReference = i } } })
+      deliver_variables(s, s.requests[#s.requests], tostring(i))
+    end
+  end)
+  vim.api.nvim_buf_clear_namespace = clear_namespace
+  for _, buffer in ipairs(buffers) do
+    vim.api.nvim_buf_delete(buffer, {})
+  end
+  assert(ok, err)
+  equal(clears, 0)
+  equal(rendered_values(), {})
+  vim.cmd 'DapVirtualTextToggle'
+  equal(rendered_values(), { 'value = 10' })
+end)
+
 assert(not vim.tbl_contains(results, false), 'listener regression failed')
