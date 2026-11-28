@@ -359,6 +359,13 @@ function M.set_last_frames(threads)
   end
 end
 
+function M.clear_session_state()
+  stopped_frame = nil
+  error_set = nil
+  info_set = nil
+  M.clear_last_frames()
+end
+
 function M.clear_last_frames()
   last_frames = {}
 end

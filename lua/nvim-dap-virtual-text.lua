@@ -160,10 +160,33 @@ function M.setup(opts)
     virtual_text._on_continue(options)
   end
 
-  local function on_exit()
-    local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
-    virtual_text.clear_virtual_text()
-    virtual_text.clear_last_frames()
+  local function on_exit(session)
+    if session == dap.session() then
+      local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
+      virtual_text.clear_session_state()
+      virtual_text.clear_virtual_text()
+    end
+  end
+
+  if dap.listeners.on_session then
+    dap.listeners.on_session[plugin_id] = function(previous, focused)
+      if previous == focused then
+        return
+      end
+      local function refresh_focus()
+        if dap.session() == focused then
+          local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
+          virtual_text.clear_session_state()
+          M.refresh(focused)
+        end
+      end
+      -- A transport close can change focus inside a libuv callback.
+      if vim.in_fast_event() then
+        vim.schedule(refresh_focus)
+      else
+        refresh_focus()
+      end
+    end
   end
 
   dap.listeners.after.event_terminated[plugin_id] = on_exit

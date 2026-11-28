@@ -30,6 +30,11 @@ local function session()
   function s:request(command, args, callback)
     table.insert(self.requests, { command = command, args = args, callback = callback })
   end
+  function s:close()
+    -- Mirror the registry update in nvim-dap's dap.session on_close hook.
+    dap.sessions()[self.id] = nil
+    dap.set_session(nil)
+  end
   dap.set_session(s)
   return s
 end
@@ -40,6 +45,9 @@ end
 
 local function test(name, all_frames, run)
   plugin.setup { enabled = true, all_frames = all_frames, virt_text_pos = 'eol' }
+  while dap.session() do
+    dap.close()
+  end
   local ok, err = pcall(run, session())
   if ok then
     print('PASS ' .. name)
@@ -123,6 +131,63 @@ results[#results + 1] = test('late variables after session switch', false, funct
   equal(rendered_values(), { 'value = focused' })
   deliver_variables(previous, pending, 'previous')
   equal(rendered_values(), { 'value = focused' })
+end)
+
+local function show_value(s, value)
+  s.current_frame.scopes = { { variables = { { name = 'value', value = value } } } }
+  plugin.refresh(s)
+  equal(rendered_values(), { 'value = ' .. value })
+end
+
+local function marks()
+  return vim.api.nvim_buf_get_extmarks(buf, vim.api.nvim_get_namespaces()[plugin_id], 0, -1, { details = true })
+end
+
+results[#results + 1] = test('background exit and termination preserve focused extmarks', false, function(background)
+  local focused = session()
+  show_value(focused, 'focused')
+  local expected = marks()
+  dap.listeners.after.event_exited[plugin_id](background, { exitCode = 0 })
+  equal(marks(), expected)
+  Session.event_terminated(background, {})
+  dap.listeners.after.event_terminated[plugin_id](background, {})
+  equal(marks(), expected)
+end)
+
+results[#results + 1] = test('termination transfers display to the remaining session', false, function(remaining)
+  show_value(remaining, 'remaining')
+  local closing = session()
+  show_value(closing, 'closing')
+  dap.listeners.after.event_exited[plugin_id](closing, { exitCode = 0 })
+  equal(rendered_values(), {})
+  Session.event_terminated(closing, {})
+  dap.listeners.after.event_terminated[plugin_id](closing, {})
+  equal(dap.session(), remaining)
+  equal(rendered_values(), { 'value = remaining' })
+end)
+
+results[#results + 1] = test('direct close clears the last session', false, function(s)
+  show_value(s, 'closing')
+  dap.close()
+  equal(dap.session(), nil)
+  equal(rendered_values(), {})
+end)
+
+results[#results + 1] = test('transport close clears marks outside the fast event', false, function(s)
+  show_value(s, 'closing')
+  local timer = assert(vim.uv.new_timer())
+  local failure
+  timer:start(0, 0, function()
+    timer:close()
+    local ok, err = pcall(s.close, s)
+    if not ok then
+      failure = err
+    end
+  end)
+  assert(vim.wait(1000, function()
+    return failure or (dap.session() == nil and #rendered_values() == 0)
+  end))
+  assert(not failure, failure)
 end)
 
 assert(not vim.tbl_contains(results, false), 'listener regression failed')
