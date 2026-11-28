@@ -143,7 +143,7 @@ function M.disable()
   M.refresh()
 end
 
----@param opts nvim_dap_virtual_text_options
+---@param opts? nvim_dap_virtual_text_options
 function M.setup(opts)
   ---@type nvim_dap_virtual_text_options
   options = vim.tbl_deep_extend('force', options, opts or {})
