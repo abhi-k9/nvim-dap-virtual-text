@@ -25,6 +25,10 @@ local reason_mark
 ---@type dap.StackFrame[]
 local last_frames = {}
 
+local function variable_key(name, lang)
+  return lang == 'php' and name:gsub('^%$', '') or name
+end
+
 local function variables_from_scopes(scopes, lang)
   local variables = {}
 
@@ -32,7 +36,7 @@ local function variables_from_scopes(scopes, lang)
   for _, s in ipairs(scopes) do
     if s.variables then
       for _, v in pairs(s.variables) do
-        local key = lang == 'php' and v.name:gsub('^%$', '') or v.name
+        local key = variable_key(v.name, lang)
         -- prefer "locals"
         if not variables[key] or variables[key].presentationHint ~= 'locals' then
           variables[key] = { value = v, presentationHint = s.presentationHint }
@@ -150,24 +154,10 @@ function M.set_virtual_text(stackframe, options)
     end
   end)
 
-  local variables = variables_from_scopes(stackframe.scopes)
-
-  local scopes = stackframe.scopes or {}
-  for _, s in ipairs(scopes) do
-    if s.variables then
-      for _, v in pairs(s.variables) do
-        local key = lang == 'php' and v.name:gsub('^%$', '') or v.name
-        -- prefer "locals"
-        if not variables[key] or variables[key].presentationHint ~= 'locals' then
-          variables[key] = { value = v, presentationHint = s.presentationHint }
-        end
-      end
-    end
-  end
-
+  local variables = variables_from_scopes(stackframe.scopes, lang)
   local inline = options.virt_text_pos == 'inline'
   local last_scopes = last_frames[stackframe.id] and last_frames[stackframe.id].scopes or {}
-  local last_variables = variables_from_scopes(last_scopes)
+  local last_variables = variables_from_scopes(last_scopes, lang)
 
   local virt_lines = {}
 
@@ -175,7 +165,7 @@ function M.set_virtual_text(stackframe, options)
   for _, node in pairs(definition_nodes) do
     if node then
       local get_node_text = vim.treesitter.get_node_text or vim.treesitter.query.get_node_text
-      local name = get_node_text(node, buf)
+      local name = variable_key(get_node_text(node, buf), lang)
       local var_line, var_col = node:start()
 
       local evaluated = variables[name]
