@@ -92,6 +92,14 @@ local options = {
   end,
 }
 
+-- nvim-dap assigns outgoing requests increasing session-local sequence numbers.
+-- Snapshot its next sequence before it handles a stop and sends stackTrace.
+local stops = setmetatable({}, { __mode = 'k' })
+
+local function matches_stop(stop, request, seq)
+  return stop and request and request.threadId == stop.thread and seq and seq >= stop.first_seq
+end
+
 function M.refresh(session)
   session = session or dap.session()
   local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
@@ -113,6 +121,7 @@ function M.refresh(session)
   else
     virtual_text.set_virtual_text(session.current_frame, options)
   end
+  virtual_text.render_stop_reason(stops[session], options)
 end
 
 function M.is_enabled()
@@ -155,12 +164,19 @@ function M.setup(opts)
     ]]
   end
 
-  local function on_continue()
-    local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
-    virtual_text._on_continue(options)
+  local function on_continue(session)
+    stops[session] = nil
+    if session == dap.session() then
+      local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
+      virtual_text.render_stop_reason(nil, options)
+      if options.clear_on_continue then
+        virtual_text.clear_virtual_text()
+      end
+    end
   end
 
   local function on_exit(session)
+    stops[session] = nil
     if session == dap.session() then
       local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
       virtual_text.clear_session_state()
@@ -191,21 +207,37 @@ function M.setup(opts)
 
   dap.listeners.after.event_terminated[plugin_id] = on_exit
   dap.listeners.after.event_exited[plugin_id] = on_exit
-  dap.listeners.before.event_continued[plugin_id] = on_continue
-  dap.listeners.before.continue[plugin_id] = on_continue
+  dap.listeners.before.event_continued[plugin_id] = function(session, event)
+    local stop = stops[session]
+    if not stop or event.allThreadsContinued ~= false or stop.thread == event.threadId then
+      on_continue(session)
+    end
+  end
+  dap.listeners.before.continue[plugin_id] = function(session, err, response, request, seq)
+    local stop = stops[session]
+    if err or (stop and seq < stop.first_seq) then
+      return
+    end
+    if stop and response and response.allThreadsContinued == false and request.threadId ~= stop.thread then
+      return
+    end
+    on_continue(session)
+  end
 
-  dap.listeners.before.event_stopped[plugin_id] = function(session)
+  dap.listeners.before.event_stopped[plugin_id] = function(session, event)
     local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
     virtual_text.set_last_frames(session.threads)
-  end
-  dap.listeners.after.event_stopped[plugin_id] = function(_, event)
-    local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
-    if options.show_stop_reason then
-      if event and event.reason == 'exception' then
-        virtual_text.set_error('Stopped due to exception', options)
-      elseif event and event.reason == 'data breakpoint' then
-        virtual_text.set_info('Stopped due to ' .. event.reason, options)
-      end
+    if session.stopped_thread_id and event.threadId and event.threadId ~= session.stopped_thread_id then
+      return
+    end
+    local reason = event.reason
+    if reason == 'exception' or reason == 'data breakpoint' then
+      stops[session] = { reason = reason, thread = event.threadId, first_seq = session.seq }
+    else
+      stops[session] = nil
+    end
+    if session == dap.session() then
+      virtual_text.render_stop_reason(nil, options)
     end
   end
 
@@ -215,21 +247,23 @@ function M.setup(opts)
     end
   end
 
-  dap.listeners.after.stackTrace[plugin_id] = function(session, _, body)
+  dap.listeners.after.stackTrace[plugin_id] = function(session, _, body, request, seq)
     if not options.enabled then
       return
     end
 
-    local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
-    if
-      session.stopped_thread_id
-      and session.threads[session.stopped_thread_id]
-      and session.threads[session.stopped_thread_id].frames
-    then
-      local frames_with_source = vim.tbl_filter(function(f)
-        return f.source and f.source.path
-      end, session.threads[session.stopped_thread_id].frames)
-      virtual_text.set_stopped_frame(frames_with_source[1])
+    local stop = stops[session]
+    if body and matches_stop(stop, request, seq) and (request.startFrame or 0) == 0 then
+      stop.frame = nil
+      for _, frame in ipairs(body.stackFrames) do
+        if frame.source and frame.source.path then
+          stop.frame = frame
+          break
+        end
+      end
+      if session == dap.session() then
+        require('nvim-dap-virtual-text/virtual_text').render_stop_reason(stop, options)
+      end
     end
 
     -- request additional stack frames for "all frames"
@@ -251,12 +285,18 @@ function M.setup(opts)
     end
   end
 
-  dap.listeners.after.exceptionInfo[plugin_id] = function(_, _, response)
-    local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
-    if not options.enabled then
-      return
+  dap.listeners.after.exceptionInfo[plugin_id] = function(session, _, response, request, seq)
+    local stop = stops[session]
+    if response and matches_stop(stop, request, seq) and stop.reason == 'exception' then
+      local kind = response.details and response.details.typeName
+      stop.detail = kind and response.description and (kind .. ': ' .. response.description)
+        or kind
+        or response.description
+        or response.exceptionId
+      if session == dap.session() then
+        require('nvim-dap-virtual-text/virtual_text').render_stop_reason(stop, options)
+      end
     end
-    virtual_text.set_error(response, options)
   end
 end
 

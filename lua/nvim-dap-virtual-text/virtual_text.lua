@@ -21,10 +21,7 @@ else
 end
 
 local hl_namespace = api.nvim_create_namespace 'nvim-dap-virtual-text'
-local error_set
-local info_set
----@type dap.StackFrame|nil
-local stopped_frame
+local reason_mark
 ---@type dap.StackFrame[]
 local last_frames = {}
 
@@ -277,63 +274,34 @@ function M.set_virtual_text(stackframe, options)
       end
     end
   end
+end
 
-  if stopped_frame and stopped_frame.line and stopped_frame.source and stopped_frame.source.path then
-    local buf = vim.uri_to_bufnr(vim.uri_from_fname(stopped_frame.source.path))
-    if error_set then
-      local error_msg = error_set
-      if options.commented then
-        error_msg = vim.o.commentstring:gsub('%%s', { ['%s'] = error_set })
-      end
-      pcall(api.nvim_buf_set_extmark, buf, hl_namespace, stopped_frame.line - 1, 0, {
-        hl_mode = 'combine',
-        virt_text = { { error_msg, 'NvimDapVirtualTextError' } },
-        virt_text_pos = inline and 'eos' or options.virt_text_pos,
-      })
-    end
-    if info_set then
-      local info_msg = info_set
-      if options.commented then
-        info_msg = vim.o.commentstring:gsub('%%s', { ['%s'] = info_set })
-      end
-      pcall(api.nvim_buf_set_extmark, buf, hl_namespace, stopped_frame.line - 1, 0, {
-        hl_mode = 'combine',
-        virt_text = { { info_msg, 'NvimDapVirtualTextInfo' } },
-        virt_text_pos = inline and 'eos' or options.virt_text_pos,
-      })
-    end
+function M.render_stop_reason(stop, options)
+  if reason_mark and api.nvim_buf_is_valid(reason_mark.buf) then
+    api.nvim_buf_del_extmark(reason_mark.buf, hl_namespace, reason_mark.id)
   end
-end
-
----@param options nvim_dap_virtual_text_options
-function M.set_info(message, options)
-  info_set = options.info_prefix .. message
-end
-
----@param frame dap.StackFrame
-function M.set_stopped_frame(frame)
-  stopped_frame = frame
-end
-
----@param options nvim_dap_virtual_text_options
-function M.set_error(response, options)
-  if response then
-    local exception_type = response.details and response.details.typeName
-    local message = options.error_prefix
-      .. (exception_type or '')
-      .. (response.description and ((exception_type and ': ' or '') .. response.description) or '')
-    error_set = message
+  reason_mark = nil
+  local frame = stop and stop.frame
+  if not options.enabled or not options.show_stop_reason or not frame or not frame.line then
+    return
   end
-end
 
-function M._on_continue(options)
-  error_set = nil
-  info_set = nil
-  stopped_frame = nil
-
-  if type(options) == 'table' and options.clear_on_continue then
-    M.clear_virtual_text()
+  local buf = vim.uri_to_bufnr(vim.uri_from_fname(frame.source.path))
+  if not api.nvim_buf_is_loaded(buf) or frame.line < 1 or frame.line > api.nvim_buf_line_count(buf) then
+    return
   end
+  local exception = stop.reason == 'exception'
+  local prefix = exception and options.error_prefix or options.info_prefix
+  local message = prefix .. (stop.detail or ('Stopped due to ' .. stop.reason))
+  if options.commented then
+    message = vim.bo[buf].commentstring:gsub('%%s', { ['%s'] = message })
+  end
+  local id = api.nvim_buf_set_extmark(buf, hl_namespace, frame.line - 1, 0, {
+    hl_mode = 'combine',
+    virt_text = { { message, exception and 'NvimDapVirtualTextError' or 'NvimDapVirtualTextInfo' } },
+    virt_text_pos = options.virt_text_pos == 'inline' and 'eol' or options.virt_text_pos,
+  })
+  reason_mark = { buf = buf, id = id }
 end
 
 ---@param stackframe dap.StackFrame|nil
@@ -360,9 +328,6 @@ function M.set_last_frames(threads)
 end
 
 function M.clear_session_state()
-  stopped_frame = nil
-  error_set = nil
-  info_set = nil
   M.clear_last_frames()
 end
 

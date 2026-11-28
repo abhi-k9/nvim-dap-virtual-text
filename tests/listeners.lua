@@ -190,4 +190,62 @@ results[#results + 1] = test('transport close clears marks outside the fast even
   assert(not failure, failure)
 end)
 
+local function stop(s, reason, seq)
+  s.seq = seq
+  local event = { reason = reason, threadId = 1 }
+  dap.listeners.before.event_stopped[plugin_id](s, event)
+  local after = dap.listeners.after.event_stopped[plugin_id]
+  if after then
+    after(s, event)
+  end
+  dap.listeners.after.stackTrace[plugin_id](s, nil, { stackFrames = s.threads[1].frames }, { threadId = 1 }, seq)
+end
+
+local function details(s, seq)
+  local response = { details = { typeName = 'RangeError' }, description = 'bad index' }
+  dap.listeners.after.exceptionInfo[plugin_id](s, nil, response, { threadId = 1 }, seq)
+end
+
+for _, pos in ipairs { 'inline', 'eol' } do
+  results[#results + 1] = test('one stop reason in ' .. pos, true, function(s)
+    plugin.setup { virt_text_pos = pos }
+    for _, frame in ipairs(s.threads[1].frames) do
+      frame.scopes = {}
+    end
+    stop(s, 'exception', 1)
+    plugin.refresh(s)
+    equal(rendered_values(), { '  Stopped due to exception' })
+    equal(marks()[1][4].virt_text_pos, 'eol')
+    equal(marks()[1][4].virt_text[1][2], 'NvimDapVirtualTextError')
+    details(s, 2)
+    equal(rendered_values(), { '  RangeError: bad index' })
+    stop(s, 'data breakpoint', 3)
+    plugin.refresh(s)
+    equal(rendered_values(), { '  Stopped due to data breakpoint' })
+    equal(marks()[1][4].virt_text[1][2], 'NvimDapVirtualTextInfo')
+  end)
+end
+
+results[#results + 1] = test('old exception replies cannot label a later stop', false, function(s)
+  stop(s, 'exception', 1)
+  dap.listeners.before.event_continued[plugin_id](s, { threadId = 1 })
+  details(s, 2)
+  plugin.refresh(s)
+  equal(rendered_values(), {})
+  stop(s, 'exception', 5)
+  details(s, 2)
+  dap.listeners.before.continue[plugin_id](s, nil, {}, { threadId = 1 }, 3)
+  equal(rendered_values(), { '  Stopped due to exception' })
+  local focused = session()
+  stop(focused, 'data breakpoint', 1)
+  details(s, 6)
+  equal(rendered_values(), { '  Stopped due to data breakpoint' })
+  plugin.setup { show_stop_reason = false }
+  stop(focused, 'exception', 7)
+  details(focused, 8)
+  plugin.refresh(focused)
+  equal(rendered_values(), {})
+  plugin.setup { show_stop_reason = true }
+end)
+
 assert(not vim.tbl_contains(results, false), 'listener regression failed')
