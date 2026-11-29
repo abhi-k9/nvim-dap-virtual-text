@@ -74,6 +74,7 @@ local function deliver_variables(s, request, value)
   equal(request.command, 'variables')
   request.callback(nil, response)
   dap.listeners.after.variables[plugin_id](s, nil, response, request.args, 3)
+  vim.wait(0) -- Drain the scheduled automatic refresh.
 end
 
 local results = {}

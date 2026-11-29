@@ -24,8 +24,8 @@ end
 local hl_namespace = api.nvim_create_namespace 'nvim-dap-virtual-text'
 local marked_buffers = {}
 local reason_mark
----@type dap.StackFrame[]
-local last_frames = {}
+local values_at = {}
+local source = require 'nvim-dap-virtual-text.source'
 
 local function set_mark(buf, row, col, options)
   local id = api.nvim_buf_set_extmark(buf, hl_namespace, row, col, options)
@@ -53,10 +53,6 @@ local function variables_from_scopes(scopes, lang)
     end
   end
   return variables
-end
-
-local function get_query(lang, query_name)
-  return (tsq.get or tsq.get_query)(lang, query_name)
 end
 
 -- CodeLLDB can report just the innermost value of a shadowed local. Match
@@ -135,131 +131,148 @@ end
 --- nvim-dap internal
 ---@field scopes Scope[]
 
+local function collect(buf, options)
+  local parser, lang = source.parser(buf)
+  if not parser then
+    return
+  end
+  local captures = { lang = lang, scopes = {}, nodes = {}, cpp = {} }
+  parser:parse()
+  parser:for_each_tree(function(tree, ltree)
+    local query = source.locals(ltree:lang())
+    if not query then
+      return
+    end
+    local cpp = lang == 'cpp' and ltree == parser
+    local nodes = cpp and {} or captures.nodes
+    local scopes = cpp and {} or captures.scopes
+    local definitions = {}
+    for _, match in query:iter_matches(tree:root(), buf, 0, -1) do
+      for id, matched in pairs(match) do
+        local cap = query.captures[id]
+        for _, node in ipairs(type(matched) == 'table' and matched or { matched }) do
+          if cap:find('scope', 1, true) then
+            table.insert(scopes, node)
+          elseif cap:find('definition', 1, true) then
+            table.insert(nodes, node)
+            if cpp then
+              local name = get_node_text(node, buf)
+              definitions[name] = definitions[name] or {}
+              table.insert(definitions[name], node)
+            end
+          elseif options.all_references and cap:find('reference', 1, true) then
+            table.insert(nodes, node)
+          end
+        end
+      end
+    end
+    if cpp then
+      vim.list_extend(captures.scopes, scopes)
+      table.insert(captures.cpp, { nodes = nodes, scopes = scopes, definitions = definitions, root = tree:root() })
+    end
+  end)
+  return captures
+end
+
+local function compact(text, width)
+  if not width or vim.fn.strdisplaywidth(text) <= width then
+    return text
+  end
+  local low, high = 0, vim.fn.strchars(text, 1)
+  local room = width - vim.fn.strdisplaywidth '…'
+  if room < 0 then
+    return '.'
+  end
+  while low < high do
+    local mid = math.ceil((low + high) / 2)
+    if vim.fn.strdisplaywidth(vim.fn.strcharpart(text, 0, mid, 1)) <= room then
+      low = mid
+    else
+      high = mid - 1
+    end
+  end
+  return vim.fn.strcharpart(text, 0, low, 1) .. '…'
+end
+
+function M.inspect()
+  local buf = api.nvim_get_current_buf()
+  local data = values_at[buf]
+  local pos = api.nvim_win_get_cursor(0)
+  if data and data.tick == api.nvim_buf_get_changedtick(buf) then
+    for _, value in ipairs(data[pos[1] - 1] or {}) do
+      if value.start_col <= pos[2] and pos[2] < value.end_col then
+        return vim.lsp.util.open_floating_preview(vim.split(value.raw, '\n', { plain = true }), '', {
+          border = 'single',
+          focus_id = 'nvim-dap-virtual-text-value',
+        })
+      end
+    end
+  end
+  vim.notify 'No annotated variable under the cursor.'
+end
+
 ---@param stackframe dap.StackFrame
 ---@param options nvim_dap_virtual_text_options
-function M.set_virtual_text(stackframe, options)
-  if not stackframe then
-    return
-  end
-  if not stackframe.scopes then
-    return
-  end
-  if not stackframe.source then
-    return
-  end
-  if not stackframe.source.path then
+function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
+  if not stackframe or not stackframe.scopes or not stackframe.source or not stackframe.source.path then
     return
   end
   local buf = vim.fn.bufnr(stackframe.source.path, false)
   if buf == -1 then
     buf = vim.uri_to_bufnr(vim.uri_from_fname(stackframe.source.path))
   end
-  local parser
-  local lang
-  local ft = vim.bo[buf].ft
-  if ft == '' then
-    ft = vim.filetype.match { buf = buf } or ''
-    if ft == '' then
-      return
-    end
+  cache = cache or {}
+  if cache[buf] == nil then
+    cache[buf] = collect(buf, options) or false
   end
-  if vim.treesitter.get_parser and vim.treesitter.language and vim.treesitter.language.get_lang then
-    lang = vim.treesitter.language.get_lang(ft)
-    if not lang then
-      return
-    end
-    local ok
-    ok, parser = pcall(vim.treesitter.get_parser, buf, lang)
-    if not ok then
-      return
-    end
-  else
-    local require_ok, parsers = pcall(require, 'nvim-treesitter.parsers')
-    if not require_ok then
-      return
-    end
-    lang = parsers.get_buf_lang(buf)
-    if not lang then
-      return
-    end
-    local ok
-    ok, parser = pcall(parsers.get_parser, buf, lang)
-    if not ok then
-      return
-    end
-  end
-
-  local scope_nodes = {}
-  local definition_nodes = {}
-
-  if not parser then
+  local captures = cache[buf]
+  if not captures then
     return
   end
+  local lang = captures.lang
   local variables = variables_from_scopes(stackframe.scopes, lang)
+  local scope_nodes = captures.scopes
+  local definition_nodes = captures.nodes
   local stop_row = (stackframe.line or 1) - 1
   local stop_col = 0
-  if lang == 'cpp' then
+  if #captures.cpp > 0 then
+    definition_nodes = vim.list_extend({}, definition_nodes)
     local line = api.nvim_buf_get_lines(buf, stop_row, stop_row + 1, false)[1] or ''
-    local indent = #(line:match '^%s*')
-    stop_col = math.min(#line, math.max(indent, (stackframe.column or 0) - 1))
-  end
-  parser:parse()
-  parser:for_each_tree(function(tree, ltree)
-    local query = get_query(ltree:lang(), 'locals')
-    if query then
-      local cpp = lang == 'cpp' and ltree == parser
-      local tree_nodes = cpp and {} or definition_nodes
-      local tree_scopes = cpp and {} or scope_nodes
+    stop_col = math.min(#line, math.max(#(line:match '^%s*'), (stackframe.column or 0) - 1))
+    for _, tree in ipairs(captures.cpp) do
       local definitions = {}
-      for _, match, _ in query:iter_matches(tree:root(), buf, 0, -1) do
-        for id, nodes in pairs(match) do
-          if type(nodes) ~= 'table' then
-            nodes = { nodes }
-          end
-          for _, node in ipairs(nodes) do
-            local cap_id = query.captures[id]
-            if cap_id:find('scope', 1, true) then
-              table.insert(tree_scopes, node)
-            elseif cap_id:find('definition', 1, true) then
-              table.insert(tree_nodes, node)
-              if cpp then
-                local name = get_node_text(node, buf)
-                if variables[name] then
-                  definitions[name] = definitions[name] or {}
-                  table.insert(definitions[name], node)
-                end
-              end
-            elseif options.all_references and cap_id:find('reference', 1, true) then
-              table.insert(tree_nodes, node)
-            end
-          end
-        end
+      for name in pairs(variables) do
+        definitions[name] = tree.definitions[name]
       end
-      if cpp then
-        vim.list_extend(scope_nodes, tree_scopes)
-        vim.list_extend(
-          definition_nodes,
-          cpp_visible_nodes(tree_nodes, definitions, tree_scopes, tree:root(), buf, stop_row, stop_col)
-        )
-      end
+      vim.list_extend(
+        definition_nodes,
+        cpp_visible_nodes(tree.nodes, definitions, tree.scopes, tree.root, buf, stop_row, stop_col)
+      )
     end
-  end)
-
+  end
+  local member_values = {}
+  if members and members.buf == buf and members.tick == api.nvim_buf_get_changedtick(buf) then
+    definition_nodes = vim.list_extend({}, definition_nodes)
+    for _, item in pairs(members.items) do
+      member_values[item.node:id()] = item.variable
+      table.insert(definition_nodes, item.node)
+    end
+  end
   local inline = options.virt_text_pos == 'inline'
-  local last_scopes = last_frames[stackframe.id] and last_frames[stackframe.id].scopes or {}
   local last_variables = variables_from_scopes(last_scopes, lang)
 
   local virt_lines = {}
 
-  local node_ids = {}
+  local ranges = {}
   for _, node in pairs(definition_nodes) do
     if node then
       local name = variable_key(get_node_text(node, buf), lang)
       local var_line, var_col = node:start()
 
       local evaluated = variables[name]
-      evaluated = evaluated and evaluated.value
-      local last_value = last_variables[name]
+      local member = member_values[node:id()]
+      evaluated = member or (evaluated and evaluated.value)
+      local last_value = not member and last_variables[name]
       last_value = last_value and last_value.value
       if
         evaluated
@@ -276,21 +289,34 @@ function M.set_virtual_text(stackframe, options)
         end
 
         if in_scope then
-          if options.only_first_definition and not options.all_references then
+          if not member and options.only_first_definition and not options.all_references then
             variables[name] = nil
           end
-          if not node_ids[node:id()] then
-            node_ids[node:id()] = true
+          local key = table.concat({ node:range() }, ',')
+          if not ranges[key] then
+            ranges[key] = true
             local has_changed = options.highlight_changed_variables
               and (evaluated.value ~= (last_value and last_value.value))
               and (options.highlight_new_as_changed or last_value)
             local text = options.display_callback(evaluated, buf, stackframe, node, options)
             if text then
+              text = compact(text, options.max_value_width)
               if options.commented then
-                text = vim.o.commentstring:gsub('%%s', { ['%s'] = text })
+                text = vim.bo[buf].commentstring:gsub('%%s', { ['%s'] = text })
               end
               text = options.text_prefix .. text
 
+              local _, _, end_row, end_col = node:range()
+              values_at[buf] = values_at[buf] or { tick = api.nvim_buf_get_changedtick(buf) }
+              local locations = values_at[buf]
+              for row = var_line, end_row do
+                locations[row] = locations[row] or {}
+                table.insert(locations[row], {
+                  start_col = row == var_line and var_col or 0,
+                  end_col = row == end_row and end_col or math.huge,
+                  raw = evaluated.value,
+                })
+              end
               if virt_lines[node:start()] then
                 if options.virt_lines then
                   text = ' ' .. options.separator .. text
@@ -312,7 +338,7 @@ function M.set_virtual_text(stackframe, options)
 
   for line, content in pairs(virt_lines) do
     -- Filtering necessary with all_references: there can be more than on reference on one line
-    if options.all_references then
+    if options.all_references and (not inline or options.virt_lines) then
       local avoid_duplicates = {}
       content = vim.tbl_filter(function(c)
         local text = c[1]
@@ -382,6 +408,7 @@ local function clear_buffer(buf)
     api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
   end
   marked_buffers[buf] = nil
+  values_at[buf] = nil
   if reason_mark and reason_mark.buf == buf then
     reason_mark = nil
   end
@@ -397,25 +424,6 @@ function M.clear_virtual_text(stackframe)
       clear_buffer(buf)
     end
   end
-end
-
----@param threads dap.Thread[]
-function M.set_last_frames(threads)
-  for _, t in pairs(threads or {}) do
-    for _, f in pairs(t.frames or {}) do
-      if f and f.id then
-        last_frames[f.id] = f
-      end
-    end
-  end
-end
-
-function M.clear_session_state()
-  M.clear_last_frames()
-end
-
-function M.clear_last_frames()
-  last_frames = {}
 end
 
 return M
