@@ -48,6 +48,7 @@ local function measure(all_frames, replies)
     for seq = 1, replies do
       listener(session, nil, { variables = {} }, { variablesReference = seq }, seq)
     end
+    vim.wait(0) -- Include the queued render in timing and operation counts.
   end
   for _ = 1, 10 do
     run()
@@ -82,6 +83,7 @@ local function measure(all_frames, replies)
     table.insert(expected, { 2, 'c = 3', 'NvimDapVirtualText' })
   end
   check_marks(buf, expected)
+  assert(clears == 1 and scans == 1 and writes == #expected, 'redundant refresh work')
   print(
     ('frames=%d replies=%d clears=%d scans=%d writes=%d median_us=%.1f'):format(
       all_frames and #frames or 1,

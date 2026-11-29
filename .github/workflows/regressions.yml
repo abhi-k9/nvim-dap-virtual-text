@@ -1,0 +1,46 @@
+name: Headless regressions
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  regressions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Neovim, nvim-dap and Tree-sitter fixtures
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          curl -fsSL https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz | tar xz
+          echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+          fetch() {
+            mkdir -p "$3"
+            curl -fsSL "https://codeload.github.com/$1/tar.gz/$2" | tar -xz --strip-components=1 -C "$3"
+          }
+          fetch mfussenegger/nvim-dap cfa2d58f4537aca6ca83e2de1a0d9f1491121264 dap
+          fetch nvim-treesitter/nvim-treesitter cf12346a3414fa1b06af75c79faebe7f76df080a treesitter
+          mkdir -p parsers/parser
+          for lang in cpp php python; do
+            rev=$(jq -r --arg lang "$lang" '.[$lang].revision' treesitter/lockfile.json)
+            fetch "tree-sitter/tree-sitter-$lang" "$rev" "$lang"
+            src="$lang/src"
+            if [[ $lang == php ]]; then src=php/php/src; fi
+            cc -O1 -shared -fPIC -I "$src" "$src/parser.c" "$src/scanner.c" -o "parsers/parser/$lang.so"
+          done
+      - name: Run headless tests and check refresh work counts
+        shell: bash
+        run: |
+          run() {
+            nvim --headless -u NONE -i NONE --cmd "set rtp+=.,$RUNNER_TEMP/dap,$RUNNER_TEMP/parsers,$RUNNER_TEMP/treesitter" -l "$@"
+          }
+          run tests/listeners.lua
+          run tests/annotations.lua
+          run tests/cpp_shadowing.lua
+          run tests/scope_lookup.lua lua
+          run tests/scope_lookup.lua php
+          run tests/members.lua python
+          run tests/members.lua php
+          run tests/refresh_benchmark.lua

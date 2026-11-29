@@ -6,7 +6,7 @@ This plugin adds virtual text support to [nvim-dap](https://github.com/mfusseneg
 ```vim
 Plug 'mfussenegger/nvim-dap'
 Plug 'nvim-treesitter/nvim-treesitter', {'do': ':TSUpdate'}
-Plug 'theHamsta/nvim-dap-virtual-text'
+Plug 'abhi-k9/nvim-dap-virtual-text'
 ```
 
 > [!NOTE]
@@ -39,7 +39,7 @@ or with additional options:
 ```lua
 require("nvim-dap-virtual-text").setup {
     enabled = true,                        -- enable this plugin (the default)
-    enabled_commands = true,               -- create commands DapVirtualTextEnable, DapVirtualTextDisable, DapVirtualTextToggle, (DapVirtualTextForceRefresh for refreshing when debug adapter did not notify its termination)
+    enable_commands = true,               -- create commands DapVirtualTextEnable, DapVirtualTextDisable, DapVirtualTextToggle, (DapVirtualTextForceRefresh for refreshing when debug adapter did not notify its termination)
     highlight_changed_variables = true,    -- highlight changed values with NvimDapVirtualTextChanged, else always NvimDapVirtualText
     highlight_new_as_changed = false,      -- highlight new variables in the same way as changed variables (if highlight_changed_variables)
     show_stop_reason = true,               -- show stop reason when stopped for exceptions
@@ -64,6 +64,8 @@ require("nvim-dap-virtual-text").setup {
     end,
     -- position of virtual text, see `:h nvim_buf_set_extmark()`, default tries to inline the virtual text. Use 'eol' to set to end of line
     virt_text_pos = vim.fn.has 'nvim-0.10' == 1 and 'inline' or 'eol',
+
+    max_value_width = false,               -- cap the formatted value in display cells, including the ellipsis
 
     -- experimental features:
     all_frames = false,                    -- show virtual text for all stack frames not only current. Only works for debugpy on my machine.
@@ -121,3 +123,19 @@ require("nvim-dap-virtual-text").setup {
   show_stop_reason = false,
 }
 ```
+
+## Inspecting values
+
+Set `max_value_width = 60` to shorten long annotations. The limit applies to the output of
+`display_callback`, before the optional comment wrapper and prefix. By default values have no width limit.
+Place the cursor on an annotated identifier and run `:DapVirtualTextInspect` to open the adapter's
+full value, including line breaks. The Lua equivalent is `require('nvim-dap-virtual-text').inspect()`.
+
+While paused, place the cursor on a direct Python attribute such as `self._hooks` or a PHP property
+such as `$this->id` in the selected frame and run `:DapVirtualTextShowMember`. The plugin requests
+the object's children on demand and annotates the member if the adapter returns it. Lookups on the
+same object share one request per stop. Calls, dynamic property names and chained lookups are unsupported.
+The Lua equivalent is `require('nvim-dap-virtual-text').show_member()`.
+
+If annotations are missing, run `:checkhealth nvim-dap-virtual-text` from the source buffer to check
+its filetype, parser, locals query, and the variables supplied for the selected frame.
