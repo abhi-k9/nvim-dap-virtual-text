@@ -40,10 +40,9 @@ local plugin_id = 'nvim-dap-virtual-text'
 local options = {
   -- enable this plugin (the default)
   enabled = true,
-  -- create commands `DapVirtualTextEnable`, `DapVirtualTextDisable`, `DapVirtualTextToggle`,
-  -- (`DapVirtualTextForceRefresh` for refreshing when debug adapter did not notify its termination)
+  -- Register the Ex commands listed in :help dap-virtual-text-commands.
   enable_commands = true,
-  -- show virtual text for all stack frames not only current. Only works for debugpy on my machine.
+  -- Request scopes for additional frames in the stopped thread (adapter dependent).
   all_frames = false,
   -- prefix virtual text with comment string
   commented = false,
@@ -51,11 +50,11 @@ local options = {
   highlight_changed_variables = true,
   -- highlight new variables in the same way as changed variables (if highlight_changed_variables)
   highlight_new_as_changed = false,
-  -- show stop reason when stopped for exceptions
+  -- Show the reason for exception and data breakpoint stops.
   show_stop_reason = true,
   -- only show virtual text at first definition (if there are multiple)
   only_first_definition = true,
-  -- show virtual text on all all references of the variable (not only definitions)
+  -- Include captured references and bypass the first-definition limit.
   all_references = false,
   -- clear virtual text on "continue" (might cause flickering when stepping)
   clear_on_continue = false,
@@ -73,20 +72,19 @@ local options = {
   -- position the virtual text at a fixed window column (starting from the first text column) ,
   -- e.g. `80` to position at column `80`, see `:h nvim_buf_set_extmark()`
   virt_text_win_col = nil,
-  -- filter references (not definitions) pattern when `all_references` is activated
-  -- (Lua gmatch pattern, default filters out Python modules)
-  --- @deprecated Use display_callback instead with nil return value instead!
+  -- Skip adapter values matching this Lua pattern before invoking the formatter.
+  --- @deprecated Return nil from display_callback to omit an annotation.
   filter_references_pattern = '<module',
   --- A callback that determines how a variable is displayed or whether it should be omitted
   --- @param variable Variable https://microsoft.github.io/debug-adapter-protocol/specification#Types_Variable
   --- @param buf number
   --- @param stackframe dap.StackFrame https://microsoft.github.io/debug-adapter-protocol/specification#Types_StackFrame
-  --- @param node userdata tree-sitter node identified as variable definition of reference (see `:h tsnode`)
+  --- @param node userdata Tree-sitter node for the annotated identifier (see `:h tsnode`)
   --- @param options nvim_dap_virtual_text_options Current options for nvim-dap-virtual-text
-  --- @return string|nil text how the virtual text should be displayed or nil, if this variable shouldn't be displayed
+  --- @return string|nil Formatted annotation, or nil to omit this variable.
   --- @diagnostic disable-next-line: unused-local
   display_callback = function(variable, buf, stackframe, node, options)
-    -- by default, strip out new line characters
+    -- Inline placement already puts the value beside its name.
     if options.virt_text_pos == 'inline' then
       return ' = ' .. variable.value:gsub('%s+', ' ')
     else
@@ -99,6 +97,8 @@ local options = {
 -- Snapshot its next sequence before it handles a stop and sends stackTrace.
 local stops = setmetatable({}, { __mode = 'k' })
 
+-- Keep a copy of the previous values before nvim-dap replaces the thread's frames.
+-- Frame IDs are looked up within the session and thread that supplied them.
 local history = setmetatable({}, { __mode = 'k' })
 local pending
 local members = require 'nvim-dap-virtual-text.members'
@@ -192,6 +192,8 @@ local function queue_refresh(session, seq)
   then
     return
   end
+  -- Several scope and variable replies can arrive before the next redraw.
+  -- Replacing or clearing pending makes an older scheduled callback a no-op.
   local job = { session = session, frame = session.current_frame, thread = session.stopped_thread_id }
   pending = job
   vim.schedule(function()
@@ -377,6 +379,7 @@ function M.setup(opts)
         return -- nvim-dap will request variables for this scope.
       end
     end
+    -- Empty and expensive-only scopes have no automatic variables reply to trigger a redraw.
     queue_refresh(session, seq)
   end
 

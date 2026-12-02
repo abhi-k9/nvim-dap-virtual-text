@@ -77,6 +77,8 @@ function M.lookup(session, refresh)
   local state = states[session] or { children = {}, pending = {}, frames = {} }
   states[session] = state
   local tick = api.nvim_buf_get_changedtick(buf)
+  -- A reply may arrive after a step, frame switch or edit. Its Tree-sitter
+  -- node and adapter value are meaningful only in the original context.
   local function apply(children)
     if
       states[session] ~= state
@@ -101,6 +103,8 @@ function M.lookup(session, refresh)
     refresh(session)
   end
 
+  -- One variables request returns all children of this object. Each lookup
+  -- waiting on that request still annotates its own source location.
   if state.children[ref] then
     return apply(state.children[ref])
   end
