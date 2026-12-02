@@ -1,141 +1,102 @@
 # nvim-dap-virtual-text
 
-This plugin adds virtual text support to [nvim-dap](https://github.com/mfussenegger/nvim-dap).
-[nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter) is used to find variable definitions.
+See variable values beside their names while debugging in Neovim. When execution
+pauses, the plugin matches variables from the selected nvim-dap stack frame to
+identifiers in the source using Tree-sitter. The annotations are virtual text
+and leave the file contents untouched.
 
-```vim
-Plug 'mfussenegger/nvim-dap'
-Plug 'nvim-treesitter/nvim-treesitter', {'do': ':TSUpdate'}
-Plug 'abhi-k9/nvim-dap-virtual-text'
-```
+![Variable values displayed inline after their names](https://user-images.githubusercontent.com/7189118/236633778-5e18c02c-4415-46a4-b903-6ee06764ef2a.png)
 
-> [!NOTE]
->
-> With Neovim 0.9 and above, `nvim-treesitter` is not hard a dependency.
-> This plugin only needs the parsers for the languages you want to use it with
-> and `locals.scm` queries defining references and definitions of variables
-> (typically provided by nvim-treesitter).
+## Install and enable
 
-The hlgroup for the virtual text is `NvimDapVirtualText` (linked to `Comment`).
-Exceptions that caused the debugger to stop are displayed as `NvimDapVirtualTextError`
-(linked to `DiagnosticVirtualTextError`). Changed and new variables will be highlighted with
-`NvimDapVirtualTextChanged` (default linked to `DiagnosticVirtualTextWarn`).
+1. Configure [nvim-dap](https://github.com/mfussenegger/nvim-dap) and a debug
+   adapter for your language. You should be able to stop at a breakpoint.
+2. Install a Tree-sitter parser and a `locals.scm` query for that language.
+   The query must capture variable definitions. To annotate uses too, it must
+   also capture references. On Neovim 0.9 and later, any provider of the
+   parser and queries works. Older versions use nvim-treesitter's Lua helpers.
+3. Install the plugin with your plugin manager. For example, with vim-plug
+   and [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter)
+   as your parser and query provider, use the following declarations.
 
-The behavior of this plugin can be activated and controlled via a `setup` call
+   ```vim
+   Plug 'mfussenegger/nvim-dap'
+   Plug 'nvim-treesitter/nvim-treesitter', {'do': ':TSUpdate'}
+   Plug 'abhi-k9/nvim-dap-virtual-text'
+   ```
+
+4. Call setup after the plugins load. In `init.lua`, use the following line.
+
+   ```lua
+   require('nvim-dap-virtual-text').setup()
+   ```
+
+   In `init.vim`, use `lua require('nvim-dap-virtual-text').setup()`.
+
+## Try it at a breakpoint
+
+1. Set a breakpoint after a local variable receives a value. Start your
+   configured nvim-dap session and open the source for the selected frame.
+2. Look at the variable's definition. By default its value appears inline on
+   Neovim 0.10 and later, or at the end of the line on earlier versions. Step
+   over an assignment to see the changed value highlighted at the next stop.
+3. Put the cursor on the annotated **identifier** and run
+   `:DapVirtualTextInspect` to read the full adapter value, including line
+   breaks. This also works when you shorten the displayed annotation.
+4. To look up a direct Python attribute such as `self._hooks` or a PHP
+   property such as `$this->id`, place the cursor on the member name and run
+   `:DapVirtualTextShowMember`. The adapter must supply children for the object
+   in the selected frame. Calls, dynamic names and chained lookups are unsupported.
+
+Use `:DapVirtualTextToggle` to hide or show annotations during a session.
+If values are missing, run `:checkhealth nvim-dap-virtual-text` from the source
+buffer while paused. It reports the filetype, parser, locals query and number
+of variables loaded for the selected frame.
+
+## Configure the display
+
+For end-of-line annotations that use the buffer's comment syntax and fit long
+values into 60 display cells, pass these options to your setup call.
 
 ```lua
-require("nvim-dap-virtual-text").setup()
-```
-
-Wrap this call with `lua <<EOF` when you are using viml for your config:
-
-```vim
-lua <<EOF
-require("nvim-dap-virtual-text").setup()
-EOF
-```
-
-or with additional options:
-```lua
-require("nvim-dap-virtual-text").setup {
-    enabled = true,                        -- enable this plugin (the default)
-    enable_commands = true,               -- create commands DapVirtualTextEnable, DapVirtualTextDisable, DapVirtualTextToggle, (DapVirtualTextForceRefresh for refreshing when debug adapter did not notify its termination)
-    highlight_changed_variables = true,    -- highlight changed values with NvimDapVirtualTextChanged, else always NvimDapVirtualText
-    highlight_new_as_changed = false,      -- highlight new variables in the same way as changed variables (if highlight_changed_variables)
-    show_stop_reason = true,               -- show stop reason when stopped for exceptions
-    commented = false,                     -- prefix virtual text with comment string
-    only_first_definition = true,          -- only show virtual text at first definition (if there are multiple)
-    all_references = false,                -- show virtual text on all all references of the variable (not only definitions)
-    clear_on_continue = false,             -- clear virtual text on "continue" (might cause flickering when stepping)
-    --- A callback that determines how a variable is displayed or whether it should be omitted
-    --- @param variable Variable https://microsoft.github.io/debug-adapter-protocol/specification#Types_Variable
-    --- @param buf number
-    --- @param stackframe dap.StackFrame https://microsoft.github.io/debug-adapter-protocol/specification#Types_StackFrame
-    --- @param node userdata tree-sitter node identified as variable definition of reference (see `:h tsnode`)
-    --- @param options nvim_dap_virtual_text_options Current options for nvim-dap-virtual-text
-    --- @return string|nil A text how the virtual text should be displayed or nil, if this variable shouldn't be displayed
-    display_callback = function(variable, buf, stackframe, node, options)
-    -- by default, strip out new line characters
-      if options.virt_text_pos == 'inline' then
-        return ' = ' .. variable.value:gsub("%s+", " ")
-      else
-        return variable.name .. ' = ' .. variable.value:gsub("%s+", " ")
-      end
-    end,
-    -- position of virtual text, see `:h nvim_buf_set_extmark()`, default tries to inline the virtual text. Use 'eol' to set to end of line
-    virt_text_pos = vim.fn.has 'nvim-0.10' == 1 and 'inline' or 'eol',
-
-    max_value_width = false,               -- cap the formatted value in display cells, including the ellipsis
-
-    -- experimental features:
-    all_frames = false,                    -- show virtual text for all stack frames not only current. Only works for debugpy on my machine.
-    virt_lines = false,                    -- show virtual lines instead of virtual text (will flicker!)
-    virt_text_win_col = nil                -- position the virtual text at a fixed window column (starting from the first text column) ,
-                                           -- e.g. 80 to position at column 80, see `:h nvim_buf_set_extmark()`
-}
-```
-
-With support for inline virtual text (nvim 0.10), `virt_text_pos = 'inline'`
-
-![image](https://user-images.githubusercontent.com/7189118/236633778-5e18c02c-4415-46a4-b903-6ee06764ef2a.png)
-
-
-With `highlight_changed_variables = false, all_frames = false`
-
-![current_frame](https://user-images.githubusercontent.com/7189118/81495691-5d937400-92b2-11ea-8995-17daeda593cc.gif)
-
-With `highlight_changed_variables = false, all_frames = true`
-
-![all_scopes](https://user-images.githubusercontent.com/7189118/81495701-6b48f980-92b2-11ea-8df4-dd476dc825bc.gif)
-
-It works for all languages with `locals.scm` in nvim-treesitter (`@definition.var` is required for variable definitions).
-This should include C/C++, Python, Rust, Go, Java...
-
-![image](https://user-images.githubusercontent.com/7189118/82733259-f4304e00-9d12-11ea-90da-addebada2e18.png)
-
-![image](https://user-images.githubusercontent.com/7189118/91160889-485c1d00-e6ca-11ea-9c70-e329c50ed1e1.png)
-
-The virtual text can additionally use a comment-like syntax to further improve distinguishability between actual code and debugger info by setting the following option:
-```lua
-require("nvim-dap-virtual-text").setup {
+require('nvim-dap-virtual-text').setup({
+  virt_text_pos = 'eol',
   commented = true,
-}
+  max_value_width = 60,
+})
 ```
 
-This will use the `commentstring` option to choose the appropriate comment-syntax for the current filetype
+For every option and default, highlight groups, commands, Lua equivalents and
+a custom formatter example, open `:help nvim-dap-virtual-text` in Neovim or
+read the [help file](doc/nvim-dap-virtual-text.txt).
 
-![image](https://user-images.githubusercontent.com/6146545/134688673-49c86368-ed51-4f16-82b4-fce05bcd9767.PNG)
+<details>
+<summary>More display examples</summary>
 
-With `virt_text_win_col = 80, highlight_changed_variables = true` (x has just changed its value)
+Selected frame with change highlighting disabled
 
-![image](https://user-images.githubusercontent.com/7189118/139598856-d45e02ef-62f6-4f7e-a619-ed9b48d53cc1.png)
+![Values for the selected frame](https://user-images.githubusercontent.com/7189118/81495691-5d937400-92b2-11ea-8995-17daeda593cc.gif)
 
+All frames with change highlighting disabled
 
-## Show Stop Reason on Exception
+![Values across stack frames](https://user-images.githubusercontent.com/7189118/81495701-6b48f980-92b2-11ea-8df4-dd476dc825bc.gif)
 
-![image](https://user-images.githubusercontent.com/7189118/115946315-b3136180-a4c0-11eb-8d8b-980b11464448.png)
-![image](https://user-images.githubusercontent.com/7189118/115946346-db9b5b80-a4c0-11eb-8582-6075d818d869.png)
+Variable annotations in source buffers
 
-Exception virtual text can be deactivated via
+![Debugger annotations alongside source code](https://user-images.githubusercontent.com/7189118/82733259-f4304e00-9d12-11ea-90da-addebada2e18.png)
+![Another source buffer with variable values](https://user-images.githubusercontent.com/7189118/91160889-485c1d00-e6ca-11ea-9c70-e329c50ed1e1.png)
 
-```lua
-require("nvim-dap-virtual-text").setup {
-  show_stop_reason = false,
-}
-```
+Comment syntax with `commented = true`
 
-## Inspecting values
+![Annotations using the filetype's comment syntax](https://user-images.githubusercontent.com/6146545/134688673-49c86368-ed51-4f16-82b4-fce05bcd9767.PNG)
 
-Set `max_value_width = 60` to shorten long annotations. The limit applies to the output of
-`display_callback`, before the optional comment wrapper and prefix. By default values have no width limit.
-Place the cursor on an annotated identifier and run `:DapVirtualTextInspect` to open the adapter's
-full value, including line breaks. The Lua equivalent is `require('nvim-dap-virtual-text').inspect()`.
+Fixed window column with `virt_text_win_col = 80`
 
-While paused, place the cursor on a direct Python attribute such as `self._hooks` or a PHP property
-such as `$this->id` in the selected frame and run `:DapVirtualTextShowMember`. The plugin requests
-the object's children on demand and annotates the member if the adapter returns it. Lookups on the
-same object share one request per stop. Calls, dynamic property names and chained lookups are unsupported.
-The Lua equivalent is `require('nvim-dap-virtual-text').show_member()`.
+![Aligned values with the changed value of x highlighted](https://user-images.githubusercontent.com/7189118/139598856-d45e02ef-62f6-4f7e-a619-ed9b48d53cc1.png)
 
-If annotations are missing, run `:checkhealth nvim-dap-virtual-text` from the source buffer to check
-its filetype, parser, locals query, and the variables supplied for the selected frame.
+Exception messages at the stopped line
+
+![An exception displayed beside the stopped line](https://user-images.githubusercontent.com/7189118/115946315-b3136180-a4c0-11eb-8d8b-980b11464448.png)
+![Exception details supplied by the adapter](https://user-images.githubusercontent.com/7189118/115946346-db9b5b80-a4c0-11eb-8582-6075d818d869.png)
+
+</details>

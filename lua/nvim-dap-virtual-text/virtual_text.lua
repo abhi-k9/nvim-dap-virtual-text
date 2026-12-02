@@ -24,6 +24,8 @@ end
 local hl_namespace = api.nvim_create_namespace 'nvim-dap-virtual-text'
 local marked_buffers = {}
 local reason_mark
+-- Inspect uses source byte ranges and the raw adapter value even when the
+-- visible annotation is truncated. An edit invalidates those saved ranges.
 local values_at = {}
 local source = require 'nvim-dap-virtual-text.source'
 
@@ -221,6 +223,8 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
   if buf == -1 then
     buf = vim.uri_to_bufnr(vim.uri_from_fname(stackframe.source.path))
   end
+  -- Frames in the same buffer share one locals-query scan per refresh.
+  -- Cache a failed lookup too, so later frames skip the same missing parser.
   cache = cache or {}
   if cache[buf] == nil then
     cache[buf] = collect(buf, options) or false
@@ -337,7 +341,8 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
   end
 
   for line, content in pairs(virt_lines) do
-    -- Filtering necessary with all_references: there can be more than on reference on one line
+    -- Grouped labels can repeat on a line. Inline labels belong to distinct
+    -- source ranges, even when two references have the same value.
     if options.all_references and (not inline or options.virt_lines) then
       local avoid_duplicates = {}
       content = vim.tbl_filter(function(c)

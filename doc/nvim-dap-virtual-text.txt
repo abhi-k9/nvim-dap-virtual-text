@@ -1,0 +1,145 @@
+*nvim-dap-virtual-text.txt*   Display debugger values in source buffers
+*nvim-dap-virtual-text*
+
+    Getting started          |dap-virtual-text-setup|
+    Commands and Lua API     |dap-virtual-text-commands|
+    Options and defaults     |dap-virtual-text-options|
+    Highlight groups         |dap-virtual-text-highlights|
+    Troubleshooting          |dap-virtual-text-troubleshooting|
+
+==============================================================================
+Getting started                                       *dap-virtual-text-setup*
+
+Configure nvim-dap with a debug adapter. Install the Tree-sitter parser and
+locals query for your language, then call setup from your Neovim config: >lua
+
+    require('nvim-dap-virtual-text').setup()
+<
+Stop at a breakpoint after a variable has been assigned. The plugin reads the
+selected frame's scopes and annotates matching definitions in the source.
+Step to another breakpoint or line to update the values.
+
+==============================================================================
+Commands and Lua API                               *dap-virtual-text-commands*
+
+In the Lua examples below, vt is require('nvim-dap-virtual-text').
+
+:DapVirtualTextEnable                                  *:DapVirtualTextEnable*
+    Enable annotations and redraw the current frame. Lua: vt.enable()
+
+:DapVirtualTextDisable                                *:DapVirtualTextDisable*
+    Disable annotations and clear the display. Lua: vt.disable()
+
+:DapVirtualTextToggle                                  *:DapVirtualTextToggle*
+    Switch between enabled and disabled. Lua: vt.toggle()
+    Use vt.is_enabled() to read the current setting.
+
+:DapVirtualTextForceRefresh                      *:DapVirtualTextForceRefresh*
+    Redraw immediately from the scopes already loaded by nvim-dap. This also
+    clears stale marks when the session has ended. Lua: vt.refresh()
+
+:DapVirtualTextInspect                                *:DapVirtualTextInspect*
+    With the cursor on an annotated identifier, open the adapter's full value
+    in a floating window. Formatting and width limits apply only to the
+    annotation. Lua: vt.inspect()
+
+:DapVirtualTextShowMember                          *:DapVirtualTextShowMember*
+    While paused in the selected frame's buffer, put the cursor on a direct
+    Python attribute (self.name) or PHP property ($this->name) and run this
+    command. It requests the object's children and annotates the member if
+    the adapter supplies it. Lookups for the same object share a successful
+    request for the current stop. Only direct named members of a variable
+    are supported. Lua: vt.show_member()
+
+==============================================================================
+Options and defaults                                *dap-virtual-text-options*
+
+Pass a Lua table to setup(). Omitted keys keep their current settings.
+The values below are the initial defaults.
+
+Activation and scope ~
+
+  enabled = true                Show annotations when the debugger pauses.
+  enable_commands = true        Register the six commands listed above.
+  only_first_definition = true  Show one matching definition per variable.
+  all_references = false        Include captured uses as well as definitions.
+                                Enabling this overrides only_first_definition.
+  all_frames = false            Experimental. Include other frames of the
+                                stopped thread when the adapter supplies
+                                scopes and source locations.
+  clear_on_continue = false     Keep values visible between stops. Set to true
+                                to clear on resume, which can flicker on steps.
+  highlight_changed_variables   Defaults to true. Highlight changed values
+                                compared with the previous stop for the same
+                                session, thread and frame ID.
+  highlight_new_as_changed      Defaults to false. Also highlight values seen
+                                for the first time if change highlighting is on.
+  show_stop_reason = true       Show exception and data breakpoint reasons
+                                at the stopped line.
+
+Placement and formatting ~
+
+  virt_text_pos                 'inline' on Neovim 0.10+, otherwise 'eol'.
+                                See |nvim_buf_set_extmark()|.
+  commented = false             Wrap text using the buffer's 'commentstring'.
+  max_value_width = nil         Limit formatted text to a positive integer
+                                number of display cells including the ellipsis.
+                                nil (initially) or false means unlimited.
+                                Use false to reset a previously set limit.
+  text_prefix = ''              Prepend to each formatted variable annotation
+                                after truncation and comment wrapping.
+  separator = ','               Separate multiple values grouped on a line.
+  error_prefix = '  '           Prefix for exception messages (two spaces).
+  info_prefix = '  '            Prefix for data breakpoint messages.
+  virt_lines = false            Experimental. Render values on virtual lines.
+  virt_lines_above = true       Place virtual lines above their source line.
+  virt_text_win_col = nil       Experimental. Align virtual text starting at a
+                                zero-based window column, e.g. 80. The plugin
+                                moves the starting column past long lines.
+  filter_references_pattern     Deprecated Lua pattern, initially '<module'.
+                                Matching adapter values are skipped. Prefer
+                                returning nil from display_callback.
+
+Custom formatter ~
+
+  display_callback(variable, buf, stackframe, node, options) returns the text
+  to display, or nil to omit that annotation. The default collapses whitespace
+  in variable.value and displays " = value" inline or "name = value" elsewhere.
+  The callback receives the DAP variable, buffer number, DAP stack frame,
+  Tree-sitter node and active options. For example, to omit one variable: >lua
+
+    require('nvim-dap-virtual-text').setup({
+      display_callback = function(variable, buf, stackframe, node, options)
+        if variable.name == 'debug_log' then
+          return nil
+        end
+        local name = options.virt_text_pos == 'inline' and '' or variable.name
+        return name .. ' = ' .. variable.value:gsub('%s+', ' ')
+      end,
+    })
+<
+==============================================================================
+Highlight groups                                 *dap-virtual-text-highlights*
+
+Group                         Default link               Used for ~
+NvimDapVirtualText            Comment                    Variable values
+NvimDapVirtualTextChanged     DiagnosticVirtualTextWarn  Changed values
+NvimDapVirtualTextError       DiagnosticVirtualTextError Exceptions
+NvimDapVirtualTextInfo        DiagnosticVirtualTextInfo  Data breakpoints
+
+==============================================================================
+Troubleshooting                             *dap-virtual-text-troubleshooting*
+
+Missing values
+    Run :checkhealth nvim-dap-virtual-text from the source buffer while
+    paused. If the parser or locals query is missing, check the filetype and
+    install the corresponding parser and queries on 'runtimepath'. If the
+    frame has zero variables, inspect its scopes in nvim-dap. A value must
+    be present in a loaded scope and match an identifier captured in the file.
+
+No value under the cursor
+    Move onto the source identifier that owns the annotation. Editing the
+    buffer invalidates the saved ranges. Use |:DapVirtualTextForceRefresh|
+    to rebuild them from the selected frame.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
