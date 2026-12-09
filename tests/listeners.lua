@@ -11,6 +11,8 @@ vim.bo[buf].filetype = 'lua'
 vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'local value = 1' })
 vim.treesitter.query.set('lua', 'locals', '(identifier) @local.definition')
 
+-- Keep nvim-dap's scope loader but record its outgoing requests. Tests deliver callbacks in a
+-- chosen order to exercise late replies, focus changes and cleanup without launching an adapter.
 local next_id = 0
 local function session()
   next_id = next_id + 1
@@ -72,6 +74,7 @@ end
 local function deliver_variables(s, request, value)
   local response = { variables = { { name = 'value', value = value } } }
   equal(request.command, 'variables')
+  -- Match nvim-dap dispatch order: the request callback populates the scope before after.variables runs.
   request.callback(nil, response)
   dap.listeners.after.variables[plugin_id](s, nil, response, request.args, 3)
   vim.wait(0) -- Drain the scheduled automatic refresh.

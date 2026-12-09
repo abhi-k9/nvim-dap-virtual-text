@@ -1,3 +1,5 @@
+-- Use a real syntax tree and a simulated adapter. Retained callbacks let us step or edit
+-- between requesting children and receiving them, with one fixture for both supported languages.
 local lang = assert(arg[1], 'expected python or php')
 local api = vim.api
 local dap = require 'dap'

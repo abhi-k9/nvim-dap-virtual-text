@@ -1,5 +1,7 @@
 local M = {}
 
+-- :checkhealth opens a report before invoking check(). Recover the originating source buffer
+-- from the previous window, tab or alternate buffer so the parser check uses its filetype.
 local function source_buffer()
   local api = vim.api
   local buf = api.nvim_get_current_buf()
@@ -52,6 +54,7 @@ function M.check()
   if not frame then
     return info 'No selected stack frame. Stop at a breakpoint to check adapter variables.'
   end
+  -- Inspect the frame nvim-dap already loaded. Running a health check should issue no DAP requests.
   local count = 0
   for _, scope in ipairs(frame.scopes or {}) do
     count = count + vim.tbl_count(scope.variables or {})

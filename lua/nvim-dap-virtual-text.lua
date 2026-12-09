@@ -4,6 +4,7 @@
 --
 -- Distributed under terms of the GPLv3 license.
 --
+-- Public entry point. setup() installs nvim-dap listeners here; virtual_text.lua owns the buffer annotations.
 local M = {}
 
 local dap = require 'dap'
@@ -95,6 +96,8 @@ local options = {
 
 -- nvim-dap assigns outgoing requests increasing session-local sequence numbers.
 -- Snapshot its next sequence before it handles a stop and sends stackTrace.
+-- A missing entry allows setup midway through a pause. A false entry records a known resume or exit
+-- and blocks late replies until the next stop. Weak keys let closed sessions be collected.
 local stops = setmetatable({}, { __mode = 'k' })
 
 -- Keep a copy of the previous values before nvim-dap replaces the thread's frames.
@@ -137,6 +140,9 @@ local function matches_stop(stop, request, seq)
   return stop and request and request.threadId == stop.thread and seq and seq >= stop.first_seq
 end
 
+---Redraw immediately from the supplied session's loaded scopes, or from the focused session.
+---Calling this with no active session clears annotations left by the previous one.
+---@param session? dap.Session
 function M.refresh(session)
   session = session or dap.session()
   local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
@@ -249,6 +255,7 @@ function M.disable()
   M.refresh()
 end
 
+---Merge overrides with the current options. Listener keys are stable across repeated setup calls.
 ---@param opts? nvim_dap_virtual_text_options
 function M.setup(opts)
   if opts and opts.max_value_width ~= nil and opts.max_value_width ~= false then
@@ -279,6 +286,8 @@ function M.setup(opts)
     ]]
   end
 
+  -- Continuing invalidates child references immediately. Keep the value history for the next stop,
+  -- even when clear_on_continue asks us to remove the visible annotations.
   local function on_continue(session)
     invalidate(session)
     stops[session] = false
@@ -327,6 +336,8 @@ function M.setup(opts)
   end
   dap.listeners.after.event_terminated[plugin_id] = on_exit
   dap.listeners.after.event_exited[plugin_id] = on_exit
+  -- A continue response and a continued event can both report the same resume. A single-thread
+  -- resume in a different thread leaves the focused thread's stop intact.
   dap.listeners.before.event_continued[plugin_id] = function(session, event)
     local stop = stops[session]
     if event.allThreadsContinued ~= false or (stop and stop.thread or session.stopped_thread_id) == event.threadId then
@@ -350,6 +361,7 @@ function M.setup(opts)
 
   dap.listeners.before.event_stopped[plugin_id] = function(session, event)
     local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
+    -- This before-listener can still read the old frames, including those of a background thread.
     snapshot_thread(session, event.threadId or session.stopped_thread_id)
     if session.stopped_thread_id and event.threadId and event.threadId ~= session.stopped_thread_id then
       return
@@ -415,6 +427,8 @@ function M.setup(opts)
       local previous = previous_frames[body]
       previous_frames[body] = nil
       local selected = session.current_frame
+      -- Limit extra scope requests to one frame per function name in this response. The selected
+      -- frame may already have a request in flight from nvim-dap's stackTrace callback.
       local requested_functions = {}
       for _, frame in ipairs(body.stackFrames) do
         local dap_requests_scopes = previous ~= nil and selected ~= previous and frame == selected
@@ -428,6 +442,7 @@ function M.setup(opts)
     end
   end
 
+  -- Detail and source location arrive in separate replies. Either can complete the same reason mark.
   dap.listeners.after.exceptionInfo[plugin_id] = function(session, _, response, request, seq)
     local stop = stops[session]
     if response and matches_stop(stop, request, seq) and stop.reason == 'exception' then

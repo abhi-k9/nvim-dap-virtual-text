@@ -1,5 +1,11 @@
 local M = {}
 
+---Resolve the parser the renderer will use. Health also needs the detected filetype and language
+---when the buffer has no parser, so keep those results separate.
+---@param buf integer
+---@return vim.treesitter.LanguageTree? parser
+---@return string? lang
+---@return string filetype
 function M.parser(buf)
   local ft = vim.bo[buf].filetype
   if ft == '' and vim.filetype and vim.filetype.match then
@@ -16,6 +22,7 @@ function M.parser(buf)
       ok, parser = pcall(ts.get_parser, buf, lang)
     end
   else
+    -- Older Neovim releases delegate filetype-to-language mapping to nvim-treesitter.
     local installed, parsers = pcall(require, 'nvim-treesitter.parsers')
     if installed then
       lang = parsers.get_buf_lang(buf)
@@ -25,6 +32,7 @@ function M.parser(buf)
   return ok and parser or nil, lang, ft
 end
 
+-- Injected trees can have a different language from the buffer's main parser.
 function M.locals(lang)
   local q = vim.treesitter.query
   return (q.get or q.get_query)(lang, 'locals')

@@ -14,6 +14,8 @@ vim.api.nvim_buf_set_lines(buf, 0, -1, false, { lang == 'php' and '<?php $value 
 assert(vim.treesitter.get_parser(buf, lang))
 plugin.setup { virt_text_pos = 'eol' }
 
+-- Reverse scope order between stops. A global with the same name must never supply the
+-- local's displayed value or its change-highlighting baseline.
 local function frame(local_value, global_value, locals_first)
   local locals = { presentationHint = 'locals', variables = { { name = name, value = local_value } } }
   local globals = { presentationHint = 'globals', variables = { { name = name, value = global_value } } }

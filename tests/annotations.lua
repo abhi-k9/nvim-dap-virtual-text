@@ -1,3 +1,5 @@
+-- Exercise the public commands against real buffer extmarks. Capturing each identifier twice
+-- tests that equal labels survive at distinct positions and overlapping captures render only once.
 local api = vim.api
 local dap = require 'dap'
 local id = 'nvim-dap-virtual-text'
@@ -42,6 +44,7 @@ local function check_labels(expected, hl)
   end
 end
 
+-- Both sessions and both threads reuse frame ID 41. Only the focused thread's old value is a valid baseline.
 local fg = session(1, frame '1')
 local bg = session(2, frame '9')
 dap.set_session(fg)
@@ -56,6 +59,7 @@ stopped(fg, { threadId = 2, reason = 'step' })
 plugin.refresh()
 check_labels({ ' = 1', ' = 1' }, 'NvimDapVirtualText')
 
+-- A wide character occupies two cells. The popup must still show the original multiline adapter value.
 local full = '界界界\nsecond line'
 fg.current_frame.scopes[1].variables[1].value = full
 plugin.refresh()

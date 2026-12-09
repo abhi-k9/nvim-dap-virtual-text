@@ -12,6 +12,7 @@ local function source()
 end
 
 local buf, path = source()
+-- Most open buffers have no marks. Clearing their namespaces would inflate the clear count below.
 while #api.nvim_list_bufs() < 100 do
   api.nvim_create_buf(false, true)
 end
@@ -60,6 +61,8 @@ local function measure(all_frames, replies)
     samples[i] = (vim.uv.hrtime() - start) / 1000
   end
   table.sort(samples)
+  -- Instrument a separate run so the counters do not affect the timing samples. CI checks
+  -- the work counts; median_us is for comparing runs on the same machine.
   local clears, scans, writes = 0, 0, 0
   local query = vim.treesitter.query.get('lua', 'locals')
   local clear, scan, write = api.nvim_buf_clear_namespace, query.iter_matches, api.nvim_buf_set_extmark

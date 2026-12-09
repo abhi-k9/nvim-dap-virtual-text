@@ -5,6 +5,7 @@
 -- Distributed under terms of the GPLv3 license.
 --
 
+-- Match adapter values to Tree-sitter captures and place extmarks. Inspect reads the same render's source ranges.
 local M = {}
 
 local api = vim.api
@@ -22,6 +23,7 @@ else
 end
 
 local hl_namespace = api.nvim_create_namespace 'nvim-dap-virtual-text'
+-- set_mark records each touched buffer so cleanup scales with the displayed frames.
 local marked_buffers = {}
 local reason_mark
 -- Inspect uses source byte ranges and the raw adapter value even when the
@@ -35,6 +37,7 @@ local function set_mark(buf, row, col, options)
   return id
 end
 
+-- A PHP query may capture either the whole variable ($value) or just its name (value).
 local function variable_key(name, lang)
   return lang == 'php' and name:gsub('^%$', '') or name
 end
@@ -47,7 +50,7 @@ local function variables_from_scopes(scopes, lang)
     if s.variables then
       for _, v in pairs(s.variables) do
         local key = variable_key(v.name, lang)
-        -- prefer "locals"
+        -- A local shadows a same-named variable from another scope, regardless of scope order.
         if not variables[key] or variables[key].presentationHint ~= 'locals' then
           variables[key] = { value = v, presentationHint = s.presentationHint }
         end
@@ -89,6 +92,7 @@ local function cpp_visible_nodes(nodes, definitions, scopes, root, buf, row, col
     return nodes
   end
 
+  -- Walk out from the use site. Before an inner declaration, the outer declaration can still be visible.
   local function binding_at(by_scope, node, point_row, point_col)
     while node do
       local decl = by_scope[node:id()]
@@ -133,6 +137,8 @@ end
 --- nvim-dap internal
 ---@field scopes Scope[]
 
+-- Collect syntax once, including injected language trees. C++ declarations stay grouped by tree
+-- so each frame can resolve shadowing at its own stopped position during rendering.
 local function collect(buf, options)
   local parser, lang = source.parser(buf)
   if not parser then
@@ -180,6 +186,8 @@ local function compact(text, width)
   if not width or vim.fn.strdisplaywidth(text) <= width then
     return text
   end
+  -- Search by character count but measure in screen cells. Keep combining marks with their base
+  -- and reserve room for the ellipsis before choosing the longest prefix.
   local low, high = 0, vim.fn.strchars(text, 1)
   local room = width - vim.fn.strdisplaywidth '…'
   if room < 0 then
@@ -213,8 +221,12 @@ function M.inspect()
   vim.notify 'No annotated variable under the cursor.'
 end
 
+---Render one frame. Only syntax captures are shared between frames in a refresh.
 ---@param stackframe dap.StackFrame
 ---@param options nvim_dap_virtual_text_options
+---@param cache? table Buffer number to captures, or false when the parser was unavailable.
+---@param last_scopes? table Previous stop's scopes for this session, thread and frame ID.
+---@param members? table Member nodes and values saved by members.lookup for this frame.
 function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
   if not stackframe or not stackframe.scopes or not stackframe.source or not stackframe.source.path then
     return
@@ -237,6 +249,7 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
   local variables = variables_from_scopes(stackframe.scopes, lang)
   local scope_nodes = captures.scopes
   local definition_nodes = captures.nodes
+  -- Stack frame lines start at one. Tree-sitter and extmark rows start at zero.
   local stop_row = (stackframe.line or 1) - 1
   local stop_col = 0
   if #captures.cpp > 0 then
@@ -282,8 +295,8 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
         evaluated
         ---@diagnostic disable-next-line: deprecated
         and not (options.filter_references_pattern and evaluated.value:find(options.filter_references_pattern))
-      then -- evaluated local with same name exists
-        -- is this name really the local or is it in another scope?
+      then
+        -- Every captured scope enclosing the identifier must also enclose the stopped position.
         local in_scope = true
         for _, scope in ipairs(scope_nodes) do
           if is_in_node_range(scope, var_line, var_col) and not is_in_node_range(scope, stop_row, stop_col) then
@@ -296,6 +309,7 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
           if not member and options.only_first_definition and not options.all_references then
             variables[name] = nil
           end
+          -- A query can capture the same identifier as both a definition and a reference.
           local key = table.concat({ node:range() }, ',')
           if not ranges[key] then
             ranges[key] = true
@@ -366,6 +380,7 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
           virt_text[1] = virt_text[1] .. options.separator
         end
         virt_text.node = nil
+        -- Inline values follow the identifier's exclusive end. Other placements use its start.
         set_mark(buf, node_range[inline and 3 or 1], node_range[inline and 4 or 2], {
           end_line = node_range[3],
           end_col = node_range[4],
@@ -380,6 +395,7 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
   end
 end
 
+-- The focused stop has one reason mark. A later exceptionInfo reply replaces its provisional label.
 function M.render_stop_reason(stop, options)
   if reason_mark and api.nvim_buf_is_valid(reason_mark.buf) then
     api.nvim_buf_del_extmark(reason_mark.buf, hl_namespace, reason_mark.id)
