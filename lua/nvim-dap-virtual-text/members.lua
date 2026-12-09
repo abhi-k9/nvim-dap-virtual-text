@@ -1,6 +1,8 @@
 local M = {}
 local api = vim.api
 local source = require 'nvim-dap-virtual-text.source'
+-- Keep child values and in-flight requests by variablesReference for one stop. Source nodes
+-- belong to individual frames and buffer revisions. clear() drops both on resume or a new stop.
 local states = setmetatable({}, { __mode = 'k' })
 
 function M.clear(session)
@@ -12,6 +14,8 @@ function M.annotations(session, frame)
   return state and state.frames[frame]
 end
 
+-- Walk from the cursor to a direct member expression. The object must name a variable we
+-- can find in the frame's scopes; this lookup never evaluates arbitrary source expressions.
 local function member_at_cursor(buf)
   local parser, lang = source.parser(buf)
   if not parser or (lang ~= 'python' and lang ~= 'php') then
@@ -69,6 +73,7 @@ function M.lookup(session, refresh)
     return vim.notify 'Place the cursor on a direct Python or PHP member expression.'
   end
   local root = root_variable(frame.scopes, object, lang)
+  -- DAP uses a positive variablesReference as the handle for fetching an object's children.
   local ref = root and root.variablesReference
   if not ref or ref <= 0 then
     return vim.notify('The adapter supplied no children for ' .. object)
@@ -118,6 +123,7 @@ function M.lookup(session, refresh)
       return
     end
     local callbacks = state.pending[ref]
+    -- Release the pending request on failure as well, so another invocation can retry it.
     state.pending[ref] = nil
     if err or not response then
       if require('dap').session() == session and session.current_frame == frame then

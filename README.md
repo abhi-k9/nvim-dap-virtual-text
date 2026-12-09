@@ -100,3 +100,8 @@ Exception messages at the stopped line
 ![Exception details supplied by the adapter](https://user-images.githubusercontent.com/7189118/115946346-db9b5b80-a4c0-11eb-8582-6075d818d869.png)
 
 </details>
+
+## Contributing
+
+Run a first headless test and trace a variable from a debugger reply to a buffer annotation
+in the [contributor guide](CONTRIBUTING.md).

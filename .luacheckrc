@@ -1,4 +1,4 @@
--- Rerun tests only if their modification time changed.
+-- Reuse lint results for Lua files that have not changed.
 cache = true
 
 -- Glorious list of warnings: https://luacheck.readthedocs.io/en/stable/warnings.html
@@ -12,7 +12,7 @@ ignore = {
   "122" -- Indirectly setting a readonly global
 }
 
--- Global objects defined by the C code
+-- Neovim supplies the vim global to both the plugin and the headless tests.
 read_globals = {
   "vim",
 }

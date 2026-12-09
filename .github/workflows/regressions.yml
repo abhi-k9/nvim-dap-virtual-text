@@ -23,6 +23,7 @@ jobs:
           fetch mfussenegger/nvim-dap cfa2d58f4537aca6ca83e2de1a0d9f1491121264 dap
           fetch nvim-treesitter/nvim-treesitter cf12346a3414fa1b06af75c79faebe7f76df080a treesitter
           mkdir -p parsers/parser
+          # Neovim bundles Lua. Build the other fixture parsers at revisions matching the locals queries.
           for lang in cpp php python; do
             rev=$(jq -r --arg lang "$lang" '.[$lang].revision' treesitter/lockfile.json)
             fetch "tree-sitter/tree-sitter-$lang" "$rev" "$lang"

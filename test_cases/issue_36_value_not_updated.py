@@ -1,4 +1,6 @@
-# See Issue #36: Value not updated after changing the value of a parameter
+# Manual breakpoint fixture for upstream issue #36. Stop inside twoSum and step
+# through the loop. Watch the annotations for i, j and sum_ as their values change.
+# The sample drives the debugger; the expected return value alone cannot detect stale annotations.
 
 from operator import itemgetter
 

@@ -18,7 +18,8 @@ vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
 assert(vim.treesitter.get_parser(buf, 'cpp'))
 assert(vim.treesitter.query.get('cpp', 'locals'), 'missing C++ locals query')
 
--- CodeLLDB returns a single Local variable named i at each breakpoint.
+-- CodeLLDB returns a single Local variable named i at each breakpoint. The fixture stops
+-- inside and after the loop; expected lists the one-based source lines that own that binding.
 local function check(line, column, value, expected)
   local frame = {
     line = line,
