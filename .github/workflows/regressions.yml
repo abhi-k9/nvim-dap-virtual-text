@@ -14,7 +14,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         shell: bash
         run: |
-          curl -fsSL https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz | tar xz
+          curl -fsSL https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-x86_64.tar.gz | tar xz
           echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
           fetch() {
             mkdir -p "$3"

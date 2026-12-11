@@ -106,13 +106,27 @@ vim.wait(0)
 check_labels { ' = new', ' = new' }
 
 vim.cmd 'checkhealth nvim-dap-virtual-text'
-local report = table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
-for _, expected in ipairs {
+-- Neovim 0.13 opens the report buffer before publishing the results. Poll that
+-- buffer until all four checks appear, even if a partial report is already visible.
+local report_buf = api.nvim_get_current_buf()
+local expected_lines = {
   'filetype lua',
   'parser loaded for lua',
   'locals query loaded for lua',
   'supplied 2 variables',
-} do
-  assert(report:find(expected, 1, true), report)
+}
+local report, missing
+local complete = vim.wait(5000, function()
+  report = table.concat(api.nvim_buf_get_lines(report_buf, 0, -1, false), '\n')
+  for _, expected in ipairs(expected_lines) do
+    if not report:find(expected, 1, true) then
+      missing = expected
+      return false
+    end
+  end
+  return true
+end, 20)
+if not complete then
+  error(('Timed out waiting for %q in the health report. Received:\n%s'):format(missing, report))
 end
 print 'PASS rendering, popup, history, queued replies and health'
