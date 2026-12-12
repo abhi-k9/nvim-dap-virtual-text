@@ -232,12 +232,7 @@ end)
 
 local function stop(s, reason, seq)
   s.seq = seq
-  local event = { reason = reason, threadId = 1 }
-  dap.listeners.before.event_stopped[plugin_id](s, event)
-  local after = dap.listeners.after.event_stopped[plugin_id]
-  if after then
-    after(s, event)
-  end
+  dap.listeners.before.event_stopped[plugin_id](s, { reason = reason, threadId = 1 })
   dap.listeners.after.stackTrace[plugin_id](s, nil, { stackFrames = s.threads[1].frames }, { threadId = 1 }, seq)
 end
 
@@ -265,6 +260,17 @@ for _, pos in ipairs { 'inline', 'eol' } do
     equal(marks()[1][4].virt_text[1][2], 'NvimDapVirtualTextInfo')
   end)
 end
+
+results[#results + 1] = test('resume always clears the reason and optionally clears values', false, function(s)
+  for seq, clear in ipairs { true, false } do
+    plugin.setup { clear_on_continue = clear }
+    show_value(s, 'paused')
+    stop(s, 'exception', seq)
+    equal(#marks(), 2)
+    dap.listeners.before.event_continued[plugin_id](s, { threadId = 1 })
+    equal(rendered_values(), clear and {} or { 'value = paused' })
+  end
+end)
 
 results[#results + 1] = test('old exception replies cannot label a later stop', false, function(s)
   stop(s, 'exception', 1)

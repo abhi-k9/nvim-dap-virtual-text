@@ -10,7 +10,7 @@ class Solution:
         if len(nums) < 2:
             return nums
 
-        arr = list(sorted(enumerate(nums), key=itemgetter(1)))
+        arr = sorted(enumerate(nums), key=itemgetter(1))
         i = 0
         j = len(nums) - 1
 
@@ -26,7 +26,9 @@ class Solution:
                 i += 1
         return []
 
+
 arr = [2, 7, 11, 15]
 target = 9
 
-Solution().twoSum(arr, target) == [0, 1]
+result = Solution().twoSum(arr, target)
+assert result == [0, 1]

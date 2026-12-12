@@ -8,33 +8,10 @@
 local M = {}
 
 local dap = require 'dap'
+local members = require 'nvim-dap-virtual-text.members'
+local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
 
 local plugin_id = 'nvim-dap-virtual-text'
-
----@class VariablePresentationHint
----@field kind 'property' | 'method' | 'class' | 'data' | 'event' | 'baseClass' | 'innerClass' | 'interface'
---- | 'mostDerivedClass'
---- | 'virtual'
---- | 'dataBreakpoint'
---- | string
---- | nil
----@field attributes ('static' | 'constant' | 'readOnly' | 'rawString' | 'hasObjectId' | 'canHaveObjectId'
---- | 'hasSideEffects'
---- | 'hasDataBreakpoint'
---- | string)[] | nil
----@field visibility 'public' | 'private' | 'protected' | 'internal' | 'final' | string | nil
----@field lazy boolean|nil
-
---- @class Variable
---- @field name string
---- @field value string
---- @field type string|nil
---- @field presentationHint VariablePresentationHint|nil
---- @field evaluateName string|nil
---- @field variablesReference number
---- @field namedVariables number|nil
---- @field indexedVariables number|nil
---- @field memoryReference string|nil
 
 ---@class nvim_dap_virtual_text_options
 ---@field max_value_width? integer|false
@@ -70,27 +47,23 @@ local options = {
   -- show virtual lines instead of virtual text (will flicker!)
   virt_lines = false,
   virt_lines_above = true,
-  -- position the virtual text at a fixed window column (starting from the first text column) ,
-  -- e.g. `80` to position at column `80`, see `:h nvim_buf_set_extmark()`
+  -- Align annotations at a fixed window column, or leave nil to use virt_text_pos.
   virt_text_win_col = nil,
   -- Skip adapter values matching this Lua pattern before invoking the formatter.
   --- @deprecated Return nil from display_callback to omit an annotation.
   filter_references_pattern = '<module',
-  --- A callback that determines how a variable is displayed or whether it should be omitted
-  --- @param variable Variable https://microsoft.github.io/debug-adapter-protocol/specification#Types_Variable
-  --- @param buf number
-  --- @param stackframe dap.StackFrame https://microsoft.github.io/debug-adapter-protocol/specification#Types_StackFrame
-  --- @param node userdata Tree-sitter node for the annotated identifier (see `:h tsnode`)
-  --- @param options nvim_dap_virtual_text_options Current options for nvim-dap-virtual-text
-  --- @return string|nil Formatted annotation, or nil to omit this variable.
-  --- @diagnostic disable-next-line: unused-local
-  display_callback = function(variable, buf, stackframe, node, options)
+  ---Return nil to omit a variable. nvim-dap defines the protocol types, including the
+  ---scopes and variables it adds to a frame as replies arrive.
+  ---@param variable dap.Variable
+  ---@param _buf integer
+  ---@param _stackframe dap.StackFrame
+  ---@param _node TSNode Identifier being annotated
+  ---@param opts nvim_dap_virtual_text_options
+  ---@return string|nil
+  display_callback = function(variable, _buf, _stackframe, _node, opts)
     -- Inline placement already puts the value beside its name.
-    if options.virt_text_pos == 'inline' then
-      return ' = ' .. variable.value:gsub('%s+', ' ')
-    else
-      return variable.name .. ' = ' .. variable.value:gsub('%s+', ' ')
-    end
+    local name = opts.virt_text_pos == 'inline' and '' or variable.name
+    return name .. ' = ' .. variable.value:gsub('%s+', ' ')
   end,
 }
 
@@ -104,7 +77,6 @@ local stops = setmetatable({}, { __mode = 'k' })
 -- Frame IDs are looked up within the session and thread that supplied them.
 local history = setmetatable({}, { __mode = 'k' })
 local pending
-local members = require 'nvim-dap-virtual-text.members'
 
 local function snapshot_thread(session, thread_id)
   if not thread_id then
@@ -145,15 +117,11 @@ end
 ---@param session? dap.Session
 function M.refresh(session)
   session = session or dap.session()
-  local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
 
   pending = nil
   virtual_text.clear_virtual_text()
 
-  if not options.enabled then
-    return
-  end
-  if not session then
+  if not options.enabled or not session then
     return
   end
 
@@ -164,17 +132,16 @@ function M.refresh(session)
       virtual_text.set_virtual_text(frame, options, captures, previous[frame.id], members.annotations(session, frame))
     end
   end
-  if options.all_frames and session.threads and session.threads[session.stopped_thread_id] then
-    local frames = session.threads[session.stopped_thread_id].frames
-    -- When source ranges overlap, the value inspector prefers the selected frame.
-    render(session.current_frame)
-    for _, f in ipairs(frames or {}) do
-      if f ~= session.current_frame then
-        render(f)
+
+  -- When source ranges overlap, the value inspector prefers the selected frame.
+  render(session.current_frame)
+  local thread = options.all_frames and session.threads and session.threads[session.stopped_thread_id]
+  if thread and thread.frames then
+    for _, frame in ipairs(thread.frames) do
+      if frame ~= session.current_frame then
+        render(frame)
       end
     end
-  else
-    render(session.current_frame)
   end
   virtual_text.render_stop_reason(stops[session], options)
 end
@@ -219,7 +186,7 @@ local function queue_refresh(session, seq)
 end
 
 function M.inspect()
-  return require('nvim-dap-virtual-text/virtual_text').inspect()
+  return virtual_text.inspect()
 end
 
 function M.show_member()
@@ -249,10 +216,11 @@ end
 
 function M.disable()
   options.enabled = false
-  if dap.session() then
-    invalidate(dap.session())
+  local session = dap.session()
+  if session then
+    invalidate(session)
   end
-  M.refresh()
+  M.refresh(session)
 end
 
 ---Merge overrides with the current options. Listener keys are stable across repeated setup calls.
@@ -292,10 +260,10 @@ function M.setup(opts)
     invalidate(session)
     stops[session] = false
     if session == dap.session() then
-      local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
-      virtual_text.render_stop_reason(nil, options)
       if options.clear_on_continue then
         virtual_text.clear_virtual_text()
+      else
+        virtual_text.render_stop_reason(nil, options)
       end
     end
   end
@@ -305,7 +273,6 @@ function M.setup(opts)
     invalidate(session)
     stops[session] = false
     if session == dap.session() then
-      local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
       virtual_text.clear_virtual_text()
     end
   end
@@ -360,7 +327,6 @@ function M.setup(opts)
   end
 
   dap.listeners.before.event_stopped[plugin_id] = function(session, event)
-    local virtual_text = require 'nvim-dap-virtual-text/virtual_text'
     -- This before-listener can still read the old frames, including those of a background thread.
     snapshot_thread(session, event.threadId or session.stopped_thread_id)
     if session.stopped_thread_id and event.threadId and event.threadId ~= session.stopped_thread_id then
@@ -419,7 +385,7 @@ function M.setup(opts)
         end
       end
       if session == dap.session() then
-        require('nvim-dap-virtual-text/virtual_text').render_stop_reason(stop, options)
+        virtual_text.render_stop_reason(stop, options)
       end
     end
 
@@ -452,7 +418,7 @@ function M.setup(opts)
         or response.description
         or response.exceptionId
       if session == dap.session() then
-        require('nvim-dap-virtual-text/virtual_text').render_stop_reason(stop, options)
+        virtual_text.render_stop_reason(stop, options)
       end
     end
   end

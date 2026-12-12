@@ -24,6 +24,7 @@ local session = {
 }
 local requests = {}
 function session:request(cmd, args, callback)
+  assert(self == session)
   assert(cmd == 'variables' and args.variablesReference == 42)
   table.insert(requests, callback)
 end

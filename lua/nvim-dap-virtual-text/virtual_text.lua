@@ -34,16 +34,16 @@ local function variable_key(name, lang)
 end
 
 local function variables_from_scopes(scopes, lang)
-  local variables = {}
-
-  scopes = scopes or {}
-  for _, s in ipairs(scopes) do
-    if s.variables then
-      for _, v in pairs(s.variables) do
-        local key = variable_key(v.name, lang)
-        -- A local shadows a same-named variable from another scope, regardless of scope order.
-        if not variables[key] or variables[key].presentationHint ~= 'locals' then
-          variables[key] = { value = v, presentationHint = s.presentationHint }
+  local variables, locals = {}, {}
+  for _, scope in ipairs(scopes or {}) do
+    for _, variable in pairs(scope.variables or {}) do
+      local key = variable_key(variable.name, lang)
+      -- Once a local wins, later scopes cannot shadow it. Keep the original
+      -- adapter object so the formatter also sees any adapter-specific fields.
+      if not locals[key] then
+        variables[key] = variable
+        if scope.presentationHint == 'locals' then
+          locals[key] = true
         end
       end
     end
@@ -53,14 +53,15 @@ end
 
 -- CodeLLDB can report just the innermost value of a shadowed local. Match
 -- declarations and references to the same lexical binding as the stopped PC.
-local function cpp_visible_nodes(nodes, definitions, scopes, root, buf, row, col)
+local function cpp_visible_nodes(tree, variables, buf, row, col)
   local scope_ids = {}
-  for _, scope in ipairs(scopes) do
+  for _, scope in ipairs(tree.scopes) do
     scope_ids[scope:id()] = true
   end
   local bindings = {}
-  for name, declarations in pairs(definitions) do
-    if #declarations > 1 then
+  for name in pairs(variables) do
+    local declarations = tree.definitions[name]
+    if declarations and #declarations > 1 then
       local by_scope = {}
       for _, declaration in ipairs(declarations) do
         local owner = declaration:parent()
@@ -80,7 +81,7 @@ local function cpp_visible_nodes(nodes, definitions, scopes, root, buf, row, col
     end
   end
   if not next(bindings) then
-    return nodes
+    return tree.nodes
   end
 
   -- Walk out from the use site. Before an inner declaration, the outer declaration can still be visible.
@@ -97,7 +98,7 @@ local function cpp_visible_nodes(nodes, definitions, scopes, root, buf, row, col
     end
   end
 
-  local pc = root:descendant_for_range(row, col, row, col)
+  local pc = tree.root:descendant_for_range(row, col, row, col)
   local active = {}
   for name, by_scope in pairs(bindings) do
     active[name] = binding_at(by_scope, pc, row, col)
@@ -106,27 +107,8 @@ local function cpp_visible_nodes(nodes, definitions, scopes, root, buf, row, col
     local name = get_node_text(node, buf)
     local by_scope = bindings[name]
     return not by_scope or (active[name] and active[name] == binding_at(by_scope, node, node:start()))
-  end, nodes)
+  end, tree.nodes)
 end
-
----@class Scope
----@field name string
----@field presentationHint 'arguments' | 'locals' | 'registers' | string | nil
----@field variablesReference number
----@field namedVariables number|nil
----@field indexedVariables number|nil
----@field expensive boolean
----@field source dap.Source|nil
----@field line number|nil
----@field column number|nil
----@field endLine number|nil
----@field endColumn number|nil
---- nvim-dap internal
----@field variables table<string,Variable>
-
----@class dap.StackFrame
---- nvim-dap internal
----@field scopes Scope[]
 
 -- Collect syntax once, including injected language trees. C++ declarations stay grouped by tree
 -- so each frame can resolve shadowing at its own stopped position during rendering.
@@ -212,6 +194,58 @@ function M.inspect()
   vim.notify 'No annotated variable under the cursor.'
 end
 
+-- Record the original value before grouping labels. Two identical labels can
+-- share one end-of-line annotation, but Inspect must work at either identifier.
+local function record_value(buf, row, col, end_row, end_col, raw)
+  values_at[buf] = values_at[buf] or { tick = api.nvim_buf_get_changedtick(buf) }
+  local locations = values_at[buf]
+  for line = row, end_row do
+    locations[line] = locations[line] or {}
+    table.insert(locations[line], {
+      start_col = line == row and col or 0,
+      end_col = line == end_row and end_col or math.huge,
+      raw = raw,
+    })
+  end
+end
+
+local function draw_line(buf, row, labels, options)
+  if options.virt_lines then
+    local chunks = {}
+    for _, label in ipairs(labels) do
+      table.insert(chunks, { label.text, label.hl })
+    end
+    set_mark(buf, row, 0, { virt_lines = { chunks }, virt_lines_above = options.virt_lines_above })
+    return
+  end
+
+  local inline = options.virt_text_pos == 'inline'
+  local win_col = options.virt_text_win_col
+  if win_col then
+    -- Only fixed-column placement needs to read the source line to avoid covering it.
+    local line = api.nvim_buf_get_lines(buf, row, row + 1, true)[1]
+    win_col = math.max(win_col, #line + 1)
+  end
+  for i, label in ipairs(labels) do
+    local text = label.text
+    if i < #labels and not inline then
+      text = text .. options.separator
+    end
+    -- Inline values follow the identifier's exclusive end. Other placements use its start.
+    set_mark(buf, inline and label.end_row or row, inline and label.end_col or label.col, {
+      end_row = label.end_row,
+      end_col = label.end_col,
+      hl_mode = 'combine',
+      virt_text = { { text, label.hl } },
+      virt_text_pos = options.virt_text_pos,
+      virt_text_win_col = win_col,
+    })
+    if win_col then
+      win_col = win_col + #text + 1
+    end
+  end
+end
+
 ---Render one frame. Only syntax captures are shared between frames in a refresh.
 ---@param stackframe dap.StackFrame
 ---@param options nvim_dap_virtual_text_options
@@ -248,141 +282,93 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
     local line = api.nvim_buf_get_lines(buf, stop_row, stop_row + 1, false)[1] or ''
     stop_col = math.min(#line, math.max(#(line:match '^%s*'), (stackframe.column or 0) - 1))
     for _, tree in ipairs(captures.cpp) do
-      local definitions = {}
-      for name in pairs(variables) do
-        definitions[name] = tree.definitions[name]
-      end
-      vim.list_extend(
-        definition_nodes,
-        cpp_visible_nodes(tree.nodes, definitions, tree.scopes, tree.root, buf, stop_row, stop_col)
-      )
+      vim.list_extend(definition_nodes, cpp_visible_nodes(tree, variables, buf, stop_row, stop_col))
     end
   end
-  local member_values = {}
-  if members and members.buf == buf and members.tick == api.nvim_buf_get_changedtick(buf) then
-    definition_nodes = vim.list_extend({}, definition_nodes)
-    for _, item in pairs(members.items) do
-      member_values[item.node:id()] = item.variable
-      table.insert(definition_nodes, item.node)
-    end
-  end
-  local inline = options.virt_text_pos == 'inline'
+  -- A field may also be captured as a reference. Use its explicit member
+  -- value in both passes, without adding frame-specific nodes to the shared captures.
+  local member_items = members
+    and members.buf == buf
+    and members.tick == api.nvim_buf_get_changedtick(buf)
+    and members.items
   local last_variables = variables_from_scopes(last_scopes, lang)
+  local grouped = options.all_references and (options.virt_lines or options.virt_text_pos ~= 'inline')
+  local lines, ranges = {}, {}
 
-  local virt_lines = {}
+  local function annotate(node)
+    local name = variable_key(get_node_text(node, buf), lang)
+    local member = member_items and member_items[node:id()]
+    local variable = member and member.variable or variables[name]
+    ---@diagnostic disable-next-line: deprecated
+    local filter = options.filter_references_pattern
+    if not variable or (filter and variable.value:find(filter)) then
+      return
+    end
 
-  local ranges = {}
-  for _, node in pairs(definition_nodes) do
-    if node then
-      local name = variable_key(get_node_text(node, buf), lang)
-      local var_line, var_col = node:start()
-
-      local evaluated = variables[name]
-      local member = member_values[node:id()]
-      evaluated = member or (evaluated and evaluated.value)
-      local last_value = not member and last_variables[name]
-      last_value = last_value and last_value.value
-      if
-        evaluated
-        ---@diagnostic disable-next-line: deprecated
-        and not (options.filter_references_pattern and evaluated.value:find(options.filter_references_pattern))
-      then
-        -- Every captured scope enclosing the identifier must also enclose the stopped position.
-        local in_scope = true
-        for _, scope in ipairs(scope_nodes) do
-          if is_in_node_range(scope, var_line, var_col) and not is_in_node_range(scope, stop_row, stop_col) then
-            in_scope = false
-            break
-          end
-        end
-
-        if in_scope then
-          if not member and options.only_first_definition and not options.all_references then
-            variables[name] = nil
-          end
-          -- A query can capture the same identifier as both a definition and a reference.
-          local key = table.concat({ node:range() }, ',')
-          if not ranges[key] then
-            ranges[key] = true
-            local has_changed = options.highlight_changed_variables
-              and (evaluated.value ~= (last_value and last_value.value))
-              and (options.highlight_new_as_changed or last_value)
-            local text = options.display_callback(evaluated, buf, stackframe, node, options)
-            if text then
-              text = compact(text, options.max_value_width)
-              if options.commented then
-                text = vim.bo[buf].commentstring:gsub('%%s', { ['%s'] = text })
-              end
-              text = options.text_prefix .. text
-
-              local _, _, end_row, end_col = node:range()
-              values_at[buf] = values_at[buf] or { tick = api.nvim_buf_get_changedtick(buf) }
-              local locations = values_at[buf]
-              for row = var_line, end_row do
-                locations[row] = locations[row] or {}
-                table.insert(locations[row], {
-                  start_col = row == var_line and var_col or 0,
-                  end_col = row == end_row and end_col or math.huge,
-                  raw = evaluated.value,
-                })
-              end
-              if virt_lines[node:start()] then
-                if options.virt_lines then
-                  text = ' ' .. options.separator .. text
-                end
-              else
-                virt_lines[node:start()] = {}
-              end
-              table.insert(virt_lines[node:start()], {
-                text,
-                has_changed and 'NvimDapVirtualTextChanged' or 'NvimDapVirtualText',
-                node = node,
-              })
-            end
-          end
-        end
+    -- Every captured scope enclosing the identifier must also enclose the stopped position.
+    local row, col, end_row, end_col = node:range()
+    for _, scope in ipairs(scope_nodes) do
+      if is_in_node_range(scope, row, col) and not is_in_node_range(scope, stop_row, stop_col) then
+        return
       end
     end
+    if not member and options.only_first_definition and not options.all_references then
+      variables[name] = nil
+    end
+    -- A query can capture the same identifier as both a definition and a reference.
+    local key = table.concat({ row, col, end_row, end_col }, ',')
+    if ranges[key] then
+      return
+    end
+    ranges[key] = true
+
+    local previous = not member and last_variables[name]
+    local changed = options.highlight_changed_variables
+      and variable.value ~= (previous and previous.value)
+      and (options.highlight_new_as_changed or previous)
+    local text = options.display_callback(variable, buf, stackframe, node, options)
+    if not text then
+      return
+    end
+    text = compact(text, options.max_value_width)
+    if options.commented then
+      text = vim.bo[buf].commentstring:gsub('%%s', { ['%s'] = text })
+    end
+    text = options.text_prefix .. text
+    record_value(buf, row, col, end_row, end_col, variable.value)
+
+    local labels = lines[row] or {}
+    lines[row] = labels
+    if options.virt_lines and #labels > 0 then
+      text = ' ' .. options.separator .. text
+    end
+    -- Inline labels belong to distinct source ranges, even when their text matches.
+    if grouped then
+      labels.seen = labels.seen or {}
+      if labels.seen[text] then
+        return
+      end
+      labels.seen[text] = true
+    end
+    table.insert(labels, {
+      text = text,
+      hl = changed and 'NvimDapVirtualTextChanged' or 'NvimDapVirtualText',
+      col = col,
+      end_row = end_row,
+      end_col = end_col,
+    })
   end
 
-  for line, content in pairs(virt_lines) do
-    -- Grouped labels can repeat on a line. Inline labels belong to distinct
-    -- source ranges, even when two references have the same value.
-    if options.all_references and (not inline or options.virt_lines) then
-      local avoid_duplicates = {}
-      content = vim.tbl_filter(function(c)
-        local text = c[1]
-        local was_duplicate = avoid_duplicates[text]
-        avoid_duplicates[text] = true
-        return not was_duplicate
-      end, content)
+  for _, node in ipairs(definition_nodes) do
+    annotate(node)
+  end
+  if member_items then
+    for _, item in pairs(member_items) do
+      annotate(item.node)
     end
-    if options.virt_lines then
-      for _, virt_text in ipairs(content) do
-        virt_text.node = nil
-      end
-      set_mark(buf, line, 0, { virt_lines = { content }, virt_lines_above = options.virt_lines_above })
-    else
-      local line_text = api.nvim_buf_get_lines(buf, line, line + 1, true)[1]
-      local win_col = math.max(options.virt_text_win_col or 0, #line_text + 1)
-      for i, virt_text in ipairs(content) do
-        local node_range = { virt_text.node:range() }
-        if i < #content and not inline then
-          virt_text[1] = virt_text[1] .. options.separator
-        end
-        virt_text.node = nil
-        -- Inline values follow the identifier's exclusive end. Other placements use its start.
-        set_mark(buf, node_range[inline and 3 or 1], node_range[inline and 4 or 2], {
-          end_line = node_range[3],
-          end_col = node_range[4],
-          hl_mode = 'combine',
-          virt_text = { virt_text },
-          virt_text_pos = options.virt_text_pos,
-          virt_text_win_col = options.virt_text_win_col and win_col,
-        })
-        win_col = win_col + #virt_text[1] + 1
-      end
-    end
+  end
+  for row, labels in pairs(lines) do
+    draw_line(buf, row, labels, options)
   end
 end
 
@@ -415,27 +401,17 @@ function M.render_stop_reason(stop, options)
   reason_mark = { buf = buf, id = id }
 end
 
-local function clear_buffer(buf)
-  if api.nvim_buf_is_valid(buf) then
-    api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
-  end
-  marked_buffers[buf] = nil
-  values_at[buf] = nil
-  if reason_mark and reason_mark.buf == buf then
-    reason_mark = nil
-  end
-end
-
----@param stackframe dap.StackFrame|nil
-function M.clear_virtual_text(stackframe)
-  if stackframe then
-    local buf = vim.uri_to_bufnr(vim.uri_from_fname(stackframe.source.path))
-    clear_buffer(buf)
-  else
-    for buf in pairs(marked_buffers) do
-      clear_buffer(buf)
+-- A refresh replaces all annotations for the focused session. Only visit buffers
+-- we marked, including those with a stop reason but no variable annotations.
+function M.clear_virtual_text()
+  for buf in pairs(marked_buffers) do
+    if api.nvim_buf_is_valid(buf) then
+      api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
     end
+    marked_buffers[buf] = nil
+    values_at[buf] = nil
   end
+  reason_mark = nil
 end
 
 return M
