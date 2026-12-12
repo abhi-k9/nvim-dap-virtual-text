@@ -1,9 +1,21 @@
 local M = {}
 local api = vim.api
 local dap = require 'dap'
+local scopes = require 'nvim-dap-virtual-text.scopes'
 local source = require 'nvim-dap-virtual-text.source'
 -- Keep child values and in-flight requests by variablesReference for one stop. Source nodes
 -- belong to individual frames and buffer revisions. clear() drops both on resume or a new stop.
+---@class DapVirtualTextMembers
+---@field buf integer
+---@field tick integer
+---@field items table<string, {node: TSNode, variable: dap.Variable}>
+
+---@class DapVirtualTextMemberState
+---@field children table<integer, table<string, dap.Variable>>
+---@field pending table<integer, function[]>
+---@field frames table<dap.StackFrame, DapVirtualTextMembers>
+
+---@type table<dap.Session, DapVirtualTextMemberState>
 local states = setmetatable({}, { __mode = 'k' })
 
 function M.clear(session)
@@ -48,32 +60,17 @@ local function member_at_cursor(buf)
   end
 end
 
-local function root_variable(scopes, name, lang)
-  local fallback
-  for _, scope in ipairs(scopes or {}) do
-    for _, var in pairs(scope.variables or {}) do
-      if var.name == name or (lang == 'php' and '$' .. var.name == name) then
-        if scope.presentationHint == 'locals' then
-          return var
-        end
-        fallback = var
-      end
-    end
-  end
-  return fallback
-end
-
 function M.lookup(session, refresh)
   local frame = session.current_frame
   local buf = api.nvim_get_current_buf()
-  if not frame or not frame.source or not frame.source.path or vim.fn.bufnr(frame.source.path) ~= buf then
+  if not frame or not frame.source or source.buffer(frame.source.path) ~= buf then
     return vim.notify 'Open the selected stack frame to inspect a member.'
   end
   local object, name, node, lang = member_at_cursor(buf)
-  if not object then
+  if not object or not node or not name then
     return vim.notify 'Place the cursor on a direct Python or PHP member expression.'
   end
-  local root = root_variable(frame.scopes, object, lang)
+  local root = scopes.variables(frame.scopes, lang)[scopes.key(object, lang)]
   -- DAP uses a positive variablesReference as the handle for fetching an object's children.
   local ref = root and root.variablesReference
   if not ref or ref <= 0 then

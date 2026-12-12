@@ -264,6 +264,8 @@ end
 results[#results + 1] = test('resume always clears the reason and optionally clears values', false, function(s)
   for seq, clear in ipairs { true, false } do
     plugin.setup { clear_on_continue = clear }
+    -- Start a fresh pause before showing values from the next iteration.
+    stop(s, 'step', seq)
     show_value(s, 'paused')
     stop(s, 'exception', seq)
     equal(#marks(), 2)

@@ -1,5 +1,25 @@
 local M = {}
 
+---Resolve only loaded buffers. DAP paths can already be URIs (for example
+---jdt://), and uri_to_bufnr would create buffers for missing remote files.
+---@param path? string
+---@return integer?
+function M.buffer(path)
+  if not path or path == '' then
+    return
+  end
+  local buf = vim.fn.bufnr(path, false)
+  if buf == -1 and path:match '^file://' then
+    -- Neovim 0.13 moved the URI helpers under vim.uri.
+    local uri = require 'vim.uri'
+    local to_fname = uri.to_fname or uri.uri_to_fname
+    buf = vim.fn.bufnr(to_fname(path), false)
+  end
+  if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
+    return buf
+  end
+end
+
 ---Resolve the parser the renderer will use. Health also needs the detected filetype and language
 ---when the buffer has no parser, so keep those results separate.
 ---@param buf integer
@@ -24,7 +44,15 @@ end
 
 -- Injected trees can have a different language from the buffer's main parser.
 function M.locals(lang)
-  return vim.treesitter.query.get(lang, 'locals')
+  local ok, query = pcall(vim.treesitter.query.get, lang, 'locals')
+  if ok then
+    return query
+  end
+  vim.notify_once(
+    ('Invalid locals query for %s. Check the parser and queries on runtimepath. %s'):format(lang, tostring(query)),
+    vim.log.levels.WARN
+  )
+  return nil
 end
 
 return M

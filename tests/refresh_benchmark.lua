@@ -128,3 +128,61 @@ end
 plugin.disable()
 check_marks(buf, {})
 check_marks(third_buf, {})
+
+-- Count name extraction and indexed scope lookups separately. A single query
+-- scan can still hide one full pass over the buffer for every recursive call.
+local scopes = require 'nvim-dap-virtual-text.scopes'
+local function measure_large(label, run, expected_reads, expected_lookups, expected_marks)
+  local reads, lookups = 0, 0
+  local text, rank = vim.treesitter.get_node_text, scopes.scope_rank
+  vim.treesitter.get_node_text = function(...)
+    reads = reads + 1
+    return text(...)
+  end
+  scopes.scope_rank = function(...)
+    lookups = lookups + 1
+    return rank(...)
+  end
+  run()
+  vim.treesitter.get_node_text, scopes.scope_rank = text, rank
+  local marks = api.nvim_buf_get_extmarks(buf, namespace, 0, -1, {})
+  print(('%s reads=%d scope_lookups=%d marks=%d'):format(label, reads, lookups, #marks))
+  assert(reads == expected_reads and lookups == expected_lookups and #marks == expected_marks, label)
+end
+
+local lines = {}
+for i = 1, 1000 do
+  lines[i] = 'local v' .. i .. ' = ' .. i
+end
+api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+for i = 1, 5 do
+  frames[i] = {
+    id = i,
+    name = 'recursive',
+    source = { path = path },
+    line = i,
+    scopes = { { variablesReference = i, variables = { { name = 'v' .. i, value = tostring(i) } } } },
+  }
+end
+session.current_frame = frames[1]
+plugin.setup { enabled = true, virt_lines = false, all_frames = true }
+measure_large('1000 definitions across five frames', plugin.refresh, 1000, 0, 5)
+measure_large('unrelated variable response', function()
+  dap.listeners.after.variables['nvim-dap-virtual-text'](session, nil, {}, { variablesReference = 777 }, 11)
+  vim.wait(0)
+end, 0, 0, 5)
+plugin.setup { all_frames = false }
+frames[1].scopes = {}
+measure_large('no loaded values', plugin.refresh, 0, 0, 0)
+
+-- Each name belongs to a different function. Only one scope encloses the stop.
+vim.treesitter.query.set('lua', 'locals', '(function_declaration) @local.scope\n(identifier) @local.definition')
+local functions, variables = {}, {}
+for i = 1, 500 do
+  functions[i] = 'local function f' .. i .. '() return 0 end'
+  variables[i] = { name = 'f' .. i, value = 'function' }
+end
+api.nvim_buf_set_lines(buf, 0, -1, false, functions)
+frames[1].scopes = { { variables = variables } }
+frames[1].column = 24
+measure_large('500 sibling scopes', plugin.refresh, 500, 500, 1)

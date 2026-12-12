@@ -70,4 +70,33 @@ api.nvim_buf_set_lines(buf, 0, 0, false, { ' ' })
 requests[4](nil, body)
 vim.wait(0)
 assert(not annotated('id', '5'))
-print('PASS on-demand members for ' .. lang)
+
+-- Editing a field can keep the same root reference. Invalidate both cached
+-- children and pending lookups, but keep the cache for failed edits.
+api.nvim_buf_set_lines(buf, 0, -1, false, { line })
+stopped(session, { threadId = 1, reason = 'step' })
+show 'id'
+requests[5](nil, body)
+vim.wait(0)
+assert(annotated('id', '5'))
+for _, cmd in ipairs { 'setVariable', 'setExpression' } do
+  local count = #requests
+  local listener = dap.listeners.after[cmd][id]
+  listener(session, { message = 'read only' }, nil, {}, 1)
+  show 'id'
+  assert(#requests == count)
+  listener(session, nil, { value = '9' }, {}, 2)
+  vim.wait(0)
+  assert(not annotated('id', '5'))
+  show 'id'
+  assert(#requests == count + 1)
+  listener(session, nil, { value = '10' }, {}, 3)
+  requests[count + 1](nil, body)
+  vim.wait(0)
+  assert(not annotated('id', '5'))
+  show 'id'
+  requests[count + 2](nil, body)
+  vim.wait(0)
+  assert(annotated('id', '5'))
+end
+print('PASS on-demand members and mutations for ' .. lang)
