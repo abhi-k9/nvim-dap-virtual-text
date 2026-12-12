@@ -1,17 +1,16 @@
 --
--- virtual_text.lua
+-- renderer.lua
 -- Copyright (C) 2020 Stephan Seitz <stephan.seitz@fau.de>
 --
 -- Distributed under terms of the GPLv3 license.
 --
 
--- Match adapter values to Tree-sitter captures and place extmarks. Inspect reads the same render's source ranges.
+-- Format matched values and place extmarks. Inspect reads the same render's source ranges.
 local M = {}
 
 local api = vim.api
 
-local get_node_text = vim.treesitter.get_node_text
-local is_in_node_range = vim.treesitter.is_in_node_range
+local scopes = require 'nvim-dap-virtual-text.scopes'
 
 local hl_namespace = api.nvim_create_namespace 'nvim-dap-virtual-text'
 -- set_mark records each touched buffer so cleanup scales with the displayed frames.
@@ -26,133 +25,6 @@ local function set_mark(buf, row, col, options)
   local id = api.nvim_buf_set_extmark(buf, hl_namespace, row, col, options)
   marked_buffers[buf] = true
   return id
-end
-
--- A PHP query may capture either the whole variable ($value) or just its name (value).
-local function variable_key(name, lang)
-  return lang == 'php' and name:gsub('^%$', '') or name
-end
-
-local function variables_from_scopes(scopes, lang)
-  local variables, locals = {}, {}
-  for _, scope in ipairs(scopes or {}) do
-    for _, variable in pairs(scope.variables or {}) do
-      local key = variable_key(variable.name, lang)
-      -- Once a local wins, later scopes cannot shadow it. Keep the original
-      -- adapter object so the formatter also sees any adapter-specific fields.
-      if not locals[key] then
-        variables[key] = variable
-        if scope.presentationHint == 'locals' then
-          locals[key] = true
-        end
-      end
-    end
-  end
-  return variables
-end
-
--- CodeLLDB can report just the innermost value of a shadowed local. Match
--- declarations and references to the same lexical binding as the stopped PC.
-local function cpp_visible_nodes(tree, variables, buf, row, col)
-  local scope_ids = {}
-  for _, scope in ipairs(tree.scopes) do
-    scope_ids[scope:id()] = true
-  end
-  local bindings = {}
-  for name in pairs(variables) do
-    local declarations = tree.definitions[name]
-    if declarations and #declarations > 1 then
-      local by_scope = {}
-      for _, declaration in ipairs(declarations) do
-        local owner = declaration:parent()
-        while owner and not scope_ids[owner:id()] do
-          owner = owner:parent()
-        end
-        if owner then
-          by_scope[owner:id()] = by_scope[owner:id()] or declaration
-        end
-      end
-      -- Without distinct captured scopes there is no lexical evidence to
-      -- override the existing first-definition policy.
-      local first = next(by_scope)
-      if first and next(by_scope, first) then
-        bindings[name] = by_scope
-      end
-    end
-  end
-  if not next(bindings) then
-    return tree.nodes
-  end
-
-  -- Walk out from the use site. Before an inner declaration, the outer declaration can still be visible.
-  local function binding_at(by_scope, node, point_row, point_col)
-    while node do
-      local decl = by_scope[node:id()]
-      if decl then
-        local r, c = decl:start()
-        if r < point_row or (r == point_row and c <= point_col) then
-          return decl
-        end
-      end
-      node = node:parent()
-    end
-  end
-
-  local pc = tree.root:descendant_for_range(row, col, row, col)
-  local active = {}
-  for name, by_scope in pairs(bindings) do
-    active[name] = binding_at(by_scope, pc, row, col)
-  end
-  return vim.tbl_filter(function(node)
-    local name = get_node_text(node, buf)
-    local by_scope = bindings[name]
-    return not by_scope or (active[name] and active[name] == binding_at(by_scope, node, node:start()))
-  end, tree.nodes)
-end
-
--- Collect syntax once, including injected language trees. C++ declarations stay grouped by tree
--- so each frame can resolve shadowing at its own stopped position during rendering.
-local function collect(buf, options)
-  local parser, lang = source.parser(buf)
-  if not parser then
-    return
-  end
-  local captures = { lang = lang, scopes = {}, nodes = {}, cpp = {} }
-  parser:parse()
-  parser:for_each_tree(function(tree, ltree)
-    local query = source.locals(ltree:lang())
-    if not query then
-      return
-    end
-    local cpp = lang == 'cpp' and ltree == parser
-    local nodes = cpp and {} or captures.nodes
-    local scopes = cpp and {} or captures.scopes
-    local definitions = {}
-    for _, match in query:iter_matches(tree:root(), buf, 0, -1) do
-      for id, matched in pairs(match) do
-        local cap = query.captures[id]
-        for _, node in ipairs(matched) do
-          if cap:find('scope', 1, true) then
-            table.insert(scopes, node)
-          elseif cap:find('definition', 1, true) then
-            table.insert(nodes, node)
-            if cpp then
-              local name = get_node_text(node, buf)
-              definitions[name] = definitions[name] or {}
-              table.insert(definitions[name], node)
-            end
-          elseif options.all_references and cap:find('reference', 1, true) then
-            table.insert(nodes, node)
-          end
-        end
-      end
-    end
-    if cpp then
-      vim.list_extend(captures.scopes, scopes)
-      table.insert(captures.cpp, { nodes = nodes, scopes = scopes, definitions = definitions, root = tree:root() })
-    end
-  end)
-  return captures
 end
 
 local function compact(text, width)
@@ -219,12 +91,12 @@ local function draw_line(buf, row, labels, options)
     return
   end
 
-  local inline = options.virt_text_pos == 'inline'
-  local win_col = options.virt_text_win_col
+  local win_col = options.virt_text_win_col or nil
+  local inline = options.virt_text_pos == 'inline' and not win_col
   if win_col then
     -- Only fixed-column placement needs to read the source line to avoid covering it.
     local line = api.nvim_buf_get_lines(buf, row, row + 1, true)[1]
-    win_col = math.max(win_col, #line + 1)
+    win_col = math.max(win_col, vim.fn.strdisplaywidth(line) + 1)
   end
   for i, label in ipairs(labels) do
     local text = label.text
@@ -241,7 +113,7 @@ local function draw_line(buf, row, labels, options)
       virt_text_win_col = win_col,
     })
     if win_col then
-      win_col = win_col + #text + 1
+      win_col = win_col + vim.fn.strdisplaywidth(text, win_col) + 1
     end
   end
 end
@@ -251,67 +123,47 @@ end
 ---@param options nvim_dap_virtual_text_options
 ---@param cache? table Buffer number to captures, or false when the parser was unavailable.
 ---@param last_scopes? table Previous stop's scopes for this session, thread and frame ID.
----@param members? table Member nodes and values saved by members.lookup for this frame.
+---@param members? DapVirtualTextMembers Member nodes and values saved by members.lookup for this frame.
 function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
   if not stackframe or not stackframe.scopes or not stackframe.source or not stackframe.source.path then
     return
   end
-  local buf = vim.fn.bufnr(stackframe.source.path, false)
-  if buf == -1 then
-    buf = vim.uri_to_bufnr(vim.uri_from_fname(stackframe.source.path))
+  -- An empty reply still clears the previous annotations in session.refresh,
+  -- but needs neither a source lookup nor a syntax scan.
+  if not members and not scopes.has_variables(stackframe.scopes) then
+    return
   end
-  -- Frames in the same buffer share one locals-query scan per refresh.
-  -- Cache a failed lookup too, so later frames skip the same missing parser.
+  local buf = source.buffer(stackframe.source.path)
+  if not buf then
+    return
+  end
   cache = cache or {}
   if cache[buf] == nil then
-    cache[buf] = collect(buf, options) or false
+    cache[buf] = scopes.collect(buf, options) or false
   end
   local captures = cache[buf]
   if not captures then
     return
   end
-  local lang = captures.lang
-  local variables = variables_from_scopes(stackframe.scopes, lang)
-  local scope_nodes = captures.scopes
-  local definition_nodes = captures.nodes
-  -- Stack frame lines start at one. Tree-sitter and extmark rows start at zero.
-  local stop_row = (stackframe.line or 1) - 1
-  local stop_col = 0
-  if #captures.cpp > 0 then
-    definition_nodes = vim.list_extend({}, definition_nodes)
-    local line = api.nvim_buf_get_lines(buf, stop_row, stop_row + 1, false)[1] or ''
-    stop_col = math.min(#line, math.max(#(line:match '^%s*'), (stackframe.column or 0) - 1))
-    for _, tree in ipairs(captures.cpp) do
-      vim.list_extend(definition_nodes, cpp_visible_nodes(tree, variables, buf, stop_row, stop_col))
-    end
-  end
-  -- A field may also be captured as a reference. Use its explicit member
-  -- value in both passes, without adding frame-specific nodes to the shared captures.
+
+  local variables = scopes.variables(stackframe.scopes, captures.lang)
+  local last_variables = last_scopes and scopes.variables(last_scopes, captures.lang) or {}
   local member_items = members
-    and members.buf == buf
-    and members.tick == api.nvim_buf_get_changedtick(buf)
-    and members.items
-  local last_variables = variables_from_scopes(last_scopes, lang)
-  local grouped = options.all_references and (options.virt_lines or options.virt_text_pos ~= 'inline')
+      and members.buf == buf
+      and members.tick == api.nvim_buf_get_changedtick(buf)
+      and members.items
+    or nil
+  local grouped = options.all_references
+    and (options.virt_lines or options.virt_text_win_col or options.virt_text_pos ~= 'inline')
   local lines, ranges = {}, {}
 
-  local function annotate(node)
-    local name = variable_key(get_node_text(node, buf), lang)
-    local member = member_items and member_items[node:id()]
+  local function annotate(node, name, member)
     local variable = member and member.variable or variables[name]
-    ---@diagnostic disable-next-line: deprecated
     local filter = options.filter_references_pattern
     if not variable or (filter and variable.value:find(filter)) then
       return
     end
-
-    -- Every captured scope enclosing the identifier must also enclose the stopped position.
     local row, col, end_row, end_col = node:range()
-    for _, scope in ipairs(scope_nodes) do
-      if is_in_node_range(scope, row, col) and not is_in_node_range(scope, stop_row, stop_col) then
-        return
-      end
-    end
     if not member and options.only_first_definition and not options.all_references then
       variables[name] = nil
     end
@@ -339,9 +191,6 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
 
     local labels = lines[row] or {}
     lines[row] = labels
-    if options.virt_lines and #labels > 0 then
-      text = ' ' .. options.separator .. text
-    end
     -- Inline labels belong to distinct source ranges, even when their text matches.
     if grouped then
       labels.seen = labels.seen or {}
@@ -349,6 +198,10 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
         return
       end
       labels.seen[text] = true
+    end
+    -- Compare undecorated labels first so the first repeat is also suppressed.
+    if options.virt_lines and #labels > 0 then
+      text = options.separator .. ' ' .. text
     end
     table.insert(labels, {
       text = text,
@@ -359,14 +212,7 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
     })
   end
 
-  for _, node in ipairs(definition_nodes) do
-    annotate(node)
-  end
-  if member_items then
-    for _, item in pairs(member_items) do
-      annotate(item.node)
-    end
-  end
+  scopes.each(captures, buf, stackframe, variables, member_items, annotate)
   for row, labels in pairs(lines) do
     draw_line(buf, row, labels, options)
   end
@@ -383,8 +229,8 @@ function M.render_stop_reason(stop, options)
     return
   end
 
-  local buf = vim.uri_to_bufnr(vim.uri_from_fname(frame.source.path))
-  if not api.nvim_buf_is_loaded(buf) or frame.line < 1 or frame.line > api.nvim_buf_line_count(buf) then
+  local buf = source.buffer(frame.source.path)
+  if not buf or frame.line < 1 or frame.line > api.nvim_buf_line_count(buf) then
     return
   end
   local exception = stop.reason == 'exception'

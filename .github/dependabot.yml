@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Keep action runtimes current. Parser and query revisions move together
+  # in the regression workflow, where their compatibility can be tested.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"

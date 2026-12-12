@@ -8,16 +8,21 @@ permissions:
 jobs:
   regressions:
     runs-on: ubuntu-latest
+    # Nightly is an early warning. Both released versions remain required.
+    continue-on-error: ${{ matrix.neovim == 'nightly' }}
     strategy:
+      fail-fast: false
       matrix:
-        neovim: ['0.12.0', '0.13.0']
+        neovim: ['0.12.0', '0.13.0', 'nightly']
     steps:
       - uses: actions/checkout@v7
       - name: Install Neovim, nvim-dap and Tree-sitter fixtures
         working-directory: ${{ runner.temp }}
         shell: bash
         run: |
-          curl -fsSL "https://github.com/neovim/neovim/releases/download/v${{ matrix.neovim }}/nvim-linux-x86_64.tar.gz" | tar xz
+          release='${{ matrix.neovim }}'
+          if [[ $release != nightly ]]; then release="v$release"; fi
+          curl -fsSL "https://github.com/neovim/neovim/releases/download/$release/nvim-linux-x86_64.tar.gz" | tar xz
           echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
           fetch() {
             mkdir -p "$3"
@@ -41,10 +46,23 @@ jobs:
             nvim --headless -u NONE -i NONE --cmd "set rtp+=.,$RUNNER_TEMP/dap,$RUNNER_TEMP/parsers,$RUNNER_TEMP/treesitter" -l "$@"
           }
           run tests/listeners.lua
+          run tests/lifecycle.lua
           run tests/annotations.lua
+          run tests/rendering.lua
           run tests/cpp_shadowing.lua
           run tests/scope_lookup.lua lua
           run tests/scope_lookup.lua php
           run tests/members.lua python
           run tests/members.lua php
           run tests/refresh_benchmark.lua
+      - name: Check plugin types against Neovim and nvim-dap
+        if: matrix.neovim == '0.13.0'
+        shell: bash
+        run: |
+          version=3.19.2
+          archive="$RUNNER_TEMP/luals.tar.gz"
+          curl -fsSL "https://github.com/LuaLS/lua-language-server/releases/download/$version/lua-language-server-$version-linux-x64.tar.gz" -o "$archive"
+          echo "93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/luals"
+          tar xzf "$archive" -C "$RUNNER_TEMP/luals"
+          PATH="$RUNNER_TEMP/luals/bin:$PATH" DAP_TEST_DEPS="$RUNNER_TEMP" ./scripts/check-types.sh

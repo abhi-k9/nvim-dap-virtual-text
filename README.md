@@ -9,31 +9,70 @@ and leave the file contents untouched.
 
 ## Install and enable
 
-This fork requires **Neovim 0.12 or later**.
+Use **Neovim 0.12 or later** and configure a debug adapter in
+[nvim-dap](https://github.com/mfussenegger/nvim-dap). Make sure you can stop at
+a breakpoint. The plugin matches loaded variables to Tree-sitter definitions.
+It needs a parser and a `locals.scm` query for each language. Reference
+annotations also need a query that captures uses of identifiers.
 
-1. Configure [nvim-dap](https://github.com/mfussenegger/nvim-dap) and a debug
-   adapter for your language. You should be able to stop at a breakpoint.
-2. Install a Tree-sitter parser and a `locals.scm` query for that language.
-   The query must capture variable definitions. To annotate uses too, it must
-   also capture references. Neovim loads the parser and queries from your
-   runtime path.
-3. Install the plugin with your plugin manager. For example, with vim-plug
-   and [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter)
-   as your parser and query provider, use the following declarations.
+Pick one setup below. These examples use
+[nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter#quickstart)
+to supply parsers and queries. You can omit it if another provider already puts
+them on your runtime path.
 
-   ```vim
-   Plug 'mfussenegger/nvim-dap'
-   Plug 'nvim-treesitter/nvim-treesitter', {'do': ':TSUpdate'}
-   Plug 'abhi-k9/nvim-dap-virtual-text'
-   ```
+### lazy.nvim
 
-4. Call setup after the plugins load. In `init.lua`, use the following line.
+Add these specifications to your plugin list. An empty `opts` calls `setup()`
+with the defaults.
 
-   ```lua
-   require('nvim-dap-virtual-text').setup()
-   ```
+```lua
+return {
+  { 'nvim-treesitter/nvim-treesitter', lazy = false, build = ':TSUpdate' },
+  {
+    'abhi-k9/nvim-dap-virtual-text',
+    dependencies = { 'mfussenegger/nvim-dap' },
+    opts = {},
+  },
+}
+```
 
-   In `init.vim`, use `lua require('nvim-dap-virtual-text').setup()`.
+### Native vim.pack
+
+Add this to `init.lua`. Run `:TSUpdate` after upgrading nvim-treesitter.
+
+```lua
+vim.pack.add({
+  'https://github.com/mfussenegger/nvim-dap',
+  'https://github.com/nvim-treesitter/nvim-treesitter',
+  'https://github.com/abhi-k9/nvim-dap-virtual-text',
+})
+require('nvim-dap-virtual-text').setup()
+```
+
+<details>
+<summary>vim-plug</summary>
+
+Inside your `plug#begin()` block, add
+
+```vim
+Plug 'mfussenegger/nvim-dap'
+Plug 'nvim-treesitter/nvim-treesitter', {'do': ':TSUpdate'}
+Plug 'abhi-k9/nvim-dap-virtual-text'
+```
+
+After `plug#end()`, call `lua require('nvim-dap-virtual-text').setup()`.
+
+</details>
+
+### Install a language
+
+With nvim-treesitter's main branch, follow its build prerequisites and run
+`:TSInstall python` for Python, or substitute your language. Wait for installation
+to finish. From a source buffer, run `:checkhealth nvim-dap-virtual-text` to
+verify the filetype, parser and locals query. A message about no selected frame
+is normal until you pause the debugger.
+
+Upgrading this fork? See the [changelog and migration notes](CHANGELOG.md).
 
 ## Try it at a breakpoint
 
@@ -101,6 +140,20 @@ Exception messages at the stopped line
 ![Exception details supplied by the adapter](https://user-images.githubusercontent.com/7189118/115946346-db9b5b80-a4c0-11eb-8582-6075d818d869.png)
 
 </details>
+
+## Troubleshooting
+
+- **No values** — check `:checkhealth nvim-dap-virtual-text` while paused.
+  A working parser still needs compatible locals queries. If updates left
+  them out of sync, update both and restart Neovim.
+- **Stale values** — `clear_on_continue = true` hides labels during execution.
+  `:DapVirtualTextForceRefresh` redraws loaded scopes. After a debugger write,
+  run `:DapVirtualTextShowMember` again to request the changed member.
+- **Remote sources** — configure path mapping in the adapter so the frame
+  points to the file or URI loaded in Neovim. The plugin skips missing files.
+
+See [troubleshooting in the help file](doc/nvim-dap-virtual-text.txt) for
+details on recursion, shadowing and adapter features.
 
 ## Contributing
 

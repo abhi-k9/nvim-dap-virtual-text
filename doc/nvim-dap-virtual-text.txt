@@ -37,8 +37,9 @@ In the Lua examples below, vt is require('nvim-dap-virtual-text').
     Use vt.is_enabled() to read the current setting.
 
 :DapVirtualTextForceRefresh                      *:DapVirtualTextForceRefresh*
-    Redraw immediately from the scopes already loaded by nvim-dap. This also
-    clears stale marks when the session has ended. Lua: vt.refresh()
+    Redraw from the scopes already loaded by nvim-dap. This sends no
+    debugger requests. A refresh after resume clears retained annotations
+    until the next stop. Lua: vt.refresh()
 
 :DapVirtualTextInspect                                *:DapVirtualTextInspect*
     With the cursor on an annotated identifier, open the adapter's full value
@@ -50,14 +51,19 @@ In the Lua examples below, vt is require('nvim-dap-virtual-text').
     Python attribute (self.name) or PHP property ($this->name) and run this
     command. It requests the object's children and annotates the member if
     the adapter supplies it. Lookups for the same object share a successful
-    request for the current stop. Only direct named members of a variable
-    are supported. Lua: vt.show_member()
+    request for the current stop. A successful setVariable or setExpression
+    clears cached children and pending lookups. Run the command again for
+    the new value. Only direct named members are supported.
+    Lua: vt.show_member()
 
 ==============================================================================
 Options and defaults                                *dap-virtual-text-options*
 
 Pass a Lua table to setup(). Omitted keys keep their current settings.
-The values below are the initial defaults.
+The values below are the initial defaults. Repeating setup validates settings
+before updating the display. Setting enabled to false clears annotations.
+Setting enable_commands to false removes the six commands. The Lua functions
+remain available.
 
 Activation and scope ~
 
@@ -68,7 +74,9 @@ Activation and scope ~
                                 Enabling this overrides only_first_definition.
   all_frames = false            Experimental. Include other frames of the
                                 stopped thread when the adapter supplies
-                                scopes and source locations.
+                                scopes and source locations. Recursive calls
+                                have separate frame IDs. When labels overlap,
+                                Inspect prefers the selected frame.
   clear_on_continue = false     Keep values visible between stops. Set to true
                                 to clear on resume, which can flicker on steps.
   highlight_changed_variables   Defaults to true. Highlight changed values
@@ -98,9 +106,12 @@ Placement and formatting ~
   virt_text_win_col = nil       Experimental. Align virtual text starting at a
                                 zero-based window column, e.g. 80. The plugin
                                 moves the starting column past long lines.
+                                Use false to restore virt_text_pos. Virtual
+                                lines take precedence over fixed columns.
   filter_references_pattern     Deprecated Lua pattern, initially '<module'.
                                 Matching adapter values are skipped. Prefer
-                                returning nil from display_callback.
+                                returning nil from display_callback. Use false
+                                to disable the built-in filter.
 
 Custom formatter ~
 
@@ -115,7 +126,9 @@ Custom formatter ~
         if variable.name == 'debug_log' then
           return nil
         end
-        local name = options.virt_text_pos == 'inline' and '' or variable.name
+        local inline = options.virt_text_pos == 'inline'
+          and not options.virt_text_win_col and not options.virt_lines
+        local name = inline and '' or variable.name
         return name .. ' = ' .. variable.value:gsub('%s+', ' ')
       end,
     })
@@ -138,6 +151,33 @@ Missing values
     install the corresponding parser and queries on 'runtimepath'. If the
     frame has zero variables, inspect its scopes in nvim-dap. A value must
     be present in a loaded scope and match an identifier captured in the file.
+
+Invalid locals query
+    Update the parser and queries together. An error about an invalid node
+    type usually means the query expects a different grammar. Check which
+    queries are loaded, replacing python with your language. >lua
+        vim.print(vim.treesitter.query.get_files('python', 'locals'))
+<
+    The renderer skips a broken query and warns once per distinct error.
+
+Remote sources
+    Configure the adapter's source mapping so a frame points to the file
+    or URI open in Neovim. Unloaded buffers and unavailable paths are
+    skipped. The plugin cannot retrieve remote sources from the adapter.
+
+Unexpected or stale values
+    By default the last values remain visible while running. Enable
+    clear_on_continue to clear them on a successful step or resume.
+    A failed scope request can leave a frame without values. Check the
+    adapter log and pause again to request new scopes. Forced refresh
+    only redraws data already available in nvim-dap.
+
+Shadowed names and recursive calls
+    The nearest enclosing declaration wins when the locals query captures
+    scope boundaries and definitions. A missing capture, approximate stop
+    column or reused frame ID can limit matching and change highlighting.
+    all_frames requests extra scopes through nvim-dap. Disable it if the
+    adapter cannot load those frames or if recursive labels overlap.
 
 No value under the cursor
     Move onto the source identifier that owns the annotation. Editing the
