@@ -10,6 +10,8 @@
 ==============================================================================
 Getting started                                       *dap-virtual-text-setup*
 
+This fork requires Neovim 0.12 or later.
+
 Configure nvim-dap with a debug adapter. Install the Tree-sitter parser and
 locals query for your language, then call setup from your Neovim config: >lua
 
@@ -79,7 +81,7 @@ Activation and scope ~
 
 Placement and formatting ~
 
-  virt_text_pos                 'inline' on Neovim 0.10+, otherwise 'eol'.
+  virt_text_pos = 'inline'      Use 'eol' for end-of-line annotations.
                                 See |nvim_buf_set_extmark()|.
   commented = false             Wrap text using the buffer's 'commentstring'.
   max_value_width = nil         Limit formatted text to a positive integer

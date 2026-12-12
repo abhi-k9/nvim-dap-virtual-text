@@ -2,10 +2,10 @@
 
 ## Run your first test
 
-Use Git and Neovim 0.13.0 (the version used by CI). From the root of your clone,
-run these commands in a Bash shell. The listener test uses Neovim's bundled
-Lua parser, a small locals query supplied by the test, and a simulated debug
-session. You can run it before configuring a debugger.
+Use Git and Neovim 0.12 or later. CI runs the suite on 0.12.0 and 0.13.0.
+From the root of your clone, run these commands in a Bash shell. The listener
+test uses Neovim's bundled Lua parser, a small locals query supplied by the
+test, and a simulated debug session. You can run it before configuring a debugger.
 
 ```bash
 export DAP_TEST_DEPS="$(mktemp -d)"

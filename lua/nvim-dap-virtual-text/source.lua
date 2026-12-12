@@ -8,34 +8,23 @@ local M = {}
 ---@return string filetype
 function M.parser(buf)
   local ft = vim.bo[buf].filetype
-  if ft == '' and vim.filetype and vim.filetype.match then
-    ft = vim.filetype.match { buf = buf } or ''
-  end
   if ft == '' then
+    -- With filetype detection disabled, Neovim 0.12.0 can raise on an unknown
+    -- file because g:ft_ignore_pat is unset. Treat it as an unidentified buffer.
+    local ok, detected = pcall(vim.filetype.match, { buf = buf })
+    ft = ok and detected or ''
+  end
+  local lang = vim.treesitter.language.get_lang(ft)
+  if not lang then
     return nil, nil, ft
   end
-  local ts = vim.treesitter
-  local lang, ok, parser
-  if ts.language and ts.language.get_lang then
-    lang = ts.language.get_lang(ft)
-    if lang then
-      ok, parser = pcall(ts.get_parser, buf, lang)
-    end
-  else
-    -- Older Neovim releases delegate filetype-to-language mapping to nvim-treesitter.
-    local installed, parsers = pcall(require, 'nvim-treesitter.parsers')
-    if installed then
-      lang = parsers.get_buf_lang(buf)
-      ok, parser = pcall(parsers.get_parser, buf, lang)
-    end
-  end
-  return ok and parser or nil, lang, ft
+  -- get_parser returns nil when the parser is missing or the frame's buffer is unloaded.
+  return vim.treesitter.get_parser(buf, lang), lang, ft
 end
 
 -- Injected trees can have a different language from the buffer's main parser.
 function M.locals(lang)
-  local q = vim.treesitter.query
-  return (q.get or q.get_query)(lang, 'locals')
+  return vim.treesitter.query.get(lang, 'locals')
 end
 
 return M

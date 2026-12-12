@@ -4,7 +4,14 @@ local api = vim.api
 local dap = require 'dap'
 local id = 'nvim-dap-virtual-text'
 local plugin = require(id)
-plugin.setup { all_references = true, virt_text_pos = 'inline', max_value_width = 6 }
+-- A blank buffer under -u NONE can reach :checkhealth before filetype detection runs.
+local blank = api.nvim_create_buf(false, true)
+local parser, lang, ft = require('nvim-dap-virtual-text.source').parser(blank)
+assert(not parser and not lang and ft == '')
+api.nvim_buf_delete(blank, {})
+
+-- Exercise the default inline placement. The column checks below use each identifier's end.
+plugin.setup { all_references = true, max_value_width = 6 }
 local buf = api.nvim_get_current_buf()
 local path = vim.fn.tempname() .. '.lua'
 api.nvim_buf_set_name(buf, path)

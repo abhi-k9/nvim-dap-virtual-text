@@ -38,7 +38,7 @@ local function member_at_cursor(buf)
         and field
         and field:type() == (lang == 'php' and 'name' or 'identifier')
       then
-        local get_text = vim.treesitter.get_node_text or vim.treesitter.query.get_node_text
+        local get_text = vim.treesitter.get_node_text
         return get_text(object, buf), get_text(field, buf), field, lang
       end
       return
