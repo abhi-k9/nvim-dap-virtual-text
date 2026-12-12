@@ -112,6 +112,20 @@ dap.listeners.after.variables[id](fg, nil, {}, {}, 11)
 vim.wait(0)
 check_labels { ' = new', ' = new' }
 
+-- Fixed columns advance past the preceding label and its separator. Virtual
+-- lines instead put both labels in one extmark, preserving the same source order.
+plugin.setup { virt_text_pos = 'eol', virt_text_win_col = 40 }
+plugin.refresh()
+check_labels { 'a = new,', 'b = new' }
+local aligned = marks()
+assert(aligned[1][4].virt_text_win_col == 40 and aligned[2][4].virt_text_win_col == 49, vim.inspect(aligned))
+plugin.setup { virt_lines = true, separator = '' }
+plugin.refresh()
+local grouped = marks()
+assert(#grouped == 1, vim.inspect(grouped))
+local chunks = grouped[1][4].virt_lines[1]
+assert(#chunks == 2 and chunks[1][1] == 'a = new' and chunks[2][1] == ' b = new', vim.inspect(chunks))
+
 vim.cmd 'checkhealth nvim-dap-virtual-text'
 -- Neovim 0.13 opens the report buffer before publishing the results. Poll that
 -- buffer until all four checks appear, even if a partial report is already visible.

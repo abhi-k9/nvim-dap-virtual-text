@@ -1,5 +1,6 @@
 local M = {}
 local api = vim.api
+local dap = require 'dap'
 local source = require 'nvim-dap-virtual-text.source'
 -- Keep child values and in-flight requests by variablesReference for one stop. Source nodes
 -- belong to individual frames and buffer revisions. clear() drops both on resume or a new stop.
@@ -87,7 +88,7 @@ function M.lookup(session, refresh)
   local function apply(children)
     if
       states[session] ~= state
-      or require('dap').session() ~= session
+      or dap.session() ~= session
       or session.current_frame ~= frame
       or not session.stopped_thread_id
       or not api.nvim_buf_is_loaded(buf)
@@ -126,7 +127,7 @@ function M.lookup(session, refresh)
     -- Release the pending request on failure as well, so another invocation can retry it.
     state.pending[ref] = nil
     if err or not response then
-      if require('dap').session() == session and session.current_frame == frame then
+      if dap.session() == session and session.current_frame == frame then
         vim.notify('Could not retrieve members of ' .. object, vim.log.levels.WARN)
       end
       return
