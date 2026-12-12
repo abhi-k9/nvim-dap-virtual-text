@@ -9,12 +9,14 @@ and leave the file contents untouched.
 
 ## Install and enable
 
+This fork requires **Neovim 0.12 or later**.
+
 1. Configure [nvim-dap](https://github.com/mfussenegger/nvim-dap) and a debug
    adapter for your language. You should be able to stop at a breakpoint.
 2. Install a Tree-sitter parser and a `locals.scm` query for that language.
    The query must capture variable definitions. To annotate uses too, it must
-   also capture references. On Neovim 0.9 and later, any provider of the
-   parser and queries works. Older versions use nvim-treesitter's Lua helpers.
+   also capture references. Neovim loads the parser and queries from your
+   runtime path.
 3. Install the plugin with your plugin manager. For example, with vim-plug
    and [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter)
    as your parser and query provider, use the following declarations.
@@ -37,8 +39,7 @@ and leave the file contents untouched.
 
 1. Set a breakpoint after a local variable receives a value. Start your
    configured nvim-dap session and open the source for the selected frame.
-2. Look at the variable's definition. By default its value appears inline on
-   Neovim 0.10 and later, or at the end of the line on earlier versions. Step
+2. Look at the variable's definition. Its value appears inline by default. Step
    over an assignment to see the changed value highlighted at the next stop.
 3. Put the cursor on the annotated **identifier** and run
    `:DapVirtualTextInspect` to read the full adapter value, including line

@@ -66,7 +66,7 @@ local options = {
   error_prefix = '  ',
   info_prefix = '  ',
   -- position of virtual text, see `:h nvim_buf_set_extmark()`
-  virt_text_pos = vim.fn.has 'nvim-0.10' == 1 and 'inline' or 'eol',
+  virt_text_pos = 'inline',
   -- show virtual lines instead of virtual text (will flicker!)
   virt_lines = false,
   virt_lines_above = true,

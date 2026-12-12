@@ -10,17 +10,8 @@ local M = {}
 
 local api = vim.api
 
-local ts = vim.treesitter
-local tsq = ts.query
-local get_node_text = ts.get_node_text or tsq.get_node_text
-
-local is_in_node_range
-if vim.treesitter.is_in_node_range then
-  is_in_node_range = vim.treesitter.is_in_node_range
-else
-  local _, ts_utils = pcall(require, 'nvim-treesitter.ts_utils')
-  is_in_node_range = ts_utils.is_in_node_range
-end
+local get_node_text = vim.treesitter.get_node_text
+local is_in_node_range = vim.treesitter.is_in_node_range
 
 local hl_namespace = api.nvim_create_namespace 'nvim-dap-virtual-text'
 -- set_mark records each touched buffer so cleanup scales with the displayed frames.
@@ -158,7 +149,7 @@ local function collect(buf, options)
     for _, match in query:iter_matches(tree:root(), buf, 0, -1) do
       for id, matched in pairs(match) do
         local cap = query.captures[id]
-        for _, node in ipairs(type(matched) == 'table' and matched or { matched }) do
+        for _, node in ipairs(matched) do
           if cap:find('scope', 1, true) then
             table.insert(scopes, node)
           elseif cap:find('definition', 1, true) then
