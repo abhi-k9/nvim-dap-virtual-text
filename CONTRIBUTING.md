@@ -3,6 +3,7 @@
 ## Run your first test
 
 Use Git and Neovim 0.12 or later. CI runs the suite on 0.12.0 and 0.13.0.
+A nightly job reports upcoming incompatibilities without blocking the release jobs.
 From the root of your clone, run these commands in a Bash shell. The listener
 test uses Neovim's bundled Lua parser, a small locals query supplied by the
 test, and a simulated debug session. You can run it before configuring a debugger.
@@ -27,63 +28,87 @@ commands below.
 
 ## Follow one value from a breakpoint to the screen
 
-Suppose the debugger stops in a function with a local named `value`.
+Suppose the debugger pauses inside `f(x)` with `x = 42`.
 
-1. Start in [the public module](lua/nvim-dap-virtual-text.lua). `setup()`
-   registers nvim-dap listeners. The `before.event_stopped` listener can still
-   see the previous frames, so it snapshots their values for change highlighting.
-   nvim-dap then requests a stack trace, selects a frame, and loads its scopes
-   and variables. A scope is an adapter-supplied group such as locals or arguments.
-2. Find `after.variables` and `queue_refresh` in that module. By now nvim-dap
-   has stored the reply on the scope. Replies for the focused stop share a
-   scheduled redraw. If the selected frame has only expensive scopes or none
-   at all, `after.scopes` schedules it because no automatic variables reply will follow.
-3. Follow `refresh()` into [the renderer](lua/nvim-dap-virtual-text/virtual_text.lua).
-   `collect()` uses [source.lua](lua/nvim-dap-virtual-text/source.lua) to get
-   the parser and the language's `locals` query. A query **capture** is a named
-   syntax node, such as a variable definition. Frames in one buffer share
-   captures for this refresh. Each frame supplies its own variable values and
-   stopped position for deciding which captures are in scope.
-4. In `set_virtual_text()`, follow `value` from `variables_from_scopes()`
-   through `display_callback` to `set_mark()`. An **extmark** attaches the
-   resulting label to a buffer position. The inspector keeps the original
-   adapter value and the identifier's byte range so a shortened label can
-   still open the full value. Buffer edits invalidate those saved ranges.
+1. [The public API](lua/nvim-dap-virtual-text.lua) validates the settings with
+   [config.lua](lua/nvim-dap-virtual-text/config.lua) and registers
+   [listeners](lua/nvim-dap-virtual-text/listeners.lua) once. nvim-dap calls
+   `before` listeners, runs its own callback, then calls `after` listeners.
+2. At `before.event_stopped`, [session.lua](lua/nvim-dap-virtual-text/session.lua)
+   can still see the previous frames. It snapshots names and values for
+   comparison, then records the next request sequence. A later reply with a
+   lower sequence belongs to a previous stop, even if the frame ID matches.
+3. nvim-dap requests a stack trace, selects a frame and requests its scopes.
+   A scope is an adapter group such as locals or arguments. With `all_frames`,
+   the stack listeners remember the previous selection and skip the frame
+   nvim-dap just requested. Only `load_extra_scopes` uses nvim-dap's private
+   `_request_scopes` method. A failure there leaves the selected frame usable.
+4. Once the adapter has populated the local variables, `after.variables`
+   schedules a refresh. Replies for the same selection share one scheduled
+   job. An empty, expensive-only or failed scope reply needs its own redraw
+   because no automatic variable reply will follow.
+5. [scopes.lua](lua/nvim-dap-virtual-text/scopes.lua) collects named syntax
+   nodes, called captures, from the language's `locals` query. It finds the
+   scopes surrounding the stopped instruction. If the outer file also defines
+   `x`, the nearer parameter wins. This depends on the query identifying both
+   declarations and the function boundary.
+6. [renderer.lua](lua/nvim-dap-virtual-text/renderer.lua) formats `x`, saves
+   the original value for Inspect, then attaches the label to the identifier
+   with a Neovim extmark. A later edit invalidates the saved byte ranges.
 
-For a concrete example, read `deliver_variables()` and the “current frame
-while stepping” case in [the listener test](tests/listeners.lua). They show the
-reply, the redraw and the resulting label in one place.
+Read [the dispatcher test](tests/lifecycle.lua) to follow a real nvim-dap
+request through a simulated transport. [The listener tests](tests/listeners.lua)
+exercise focus changes, exception details and close callbacks.
+
+## State ownership and invalidation
+
+| State | Owner | Lifetime |
+| --- | --- | --- |
+| Validated options and commands | Public API and config | Repeated setup keeps omitted values and reconciles commands. |
+| Previous values | Session | Keyed by session, thread and frame ID. Survives resume, discarded on thread or session exit. |
+| Stop reason and queued redraw | Session and listeners | A new stop, resume or exit invalidates pending work. Successful steps can resume without a continued event. |
+| Syntax captures and identifier text | Scopes | Shared across frames of one buffer in one refresh. Resolve visibility separately for each frame. |
+| Member requests and values | [Members](lua/nvim-dap-virtual-text/members.lua) | Per session and stop, keyed by child handle. A successful write also invalidates them. Replies must match the focused frame and buffer revision. |
+| Marks and inspection ranges | Renderer | Clear only buffers marked by the previous render. Save the raw value before grouping labels. |
 
 ## Choose a starting point for a change
 
-| If you are changing… | Start here | Exercise it with |
+| Behavior | Start here | Regression test |
 | --- | --- | --- |
-| Stop, continue, focus or delayed replies | [Listeners and session state](lua/nvim-dap-virtual-text.lua) | [Listener tests](tests/listeners.lua) |
-| Formatting, highlight history, truncation or inspection | [Renderer](lua/nvim-dap-virtual-text/virtual_text.lua) | [Annotation tests](tests/annotations.lua) |
-| Matching identifiers to adapter variables | [Scope lookup and C++ binding resolution](lua/nvim-dap-virtual-text/virtual_text.lua) | [Scope ordering](tests/scope_lookup.lua) and [C++ shadowing](tests/cpp_shadowing.lua) |
-| Python attributes or PHP properties | [On-demand child requests](lua/nvim-dap-virtual-text/members.lua) | [Member tests](tests/members.lua) |
-| Missing parser, query or variables | [Source lookup](lua/nvim-dap-virtual-text/source.lua) and [health report](lua/nvim-dap-virtual-text/health.lua) | The `checkhealth` case in [annotation tests](tests/annotations.lua) |
-| Work done per redraw | `queue_refresh()`, `collect()` and extmark cleanup | [Refresh benchmark](tests/refresh_benchmark.lua) |
+| Pausing, stepping or setting options | [Listeners](lua/nvim-dap-virtual-text/listeners.lua) and [session](lua/nvim-dap-virtual-text/session.lua) | [Lifecycle](tests/lifecycle.lua) |
+| Placement, formatting or inspection | [Renderer](lua/nvim-dap-virtual-text/renderer.lua) | [Annotations](tests/annotations.lua) and [rendering](tests/rendering.lua) |
+| Name matching or shadowing | [Scopes](lua/nvim-dap-virtual-text/scopes.lua) | [Scope order](tests/scope_lookup.lua), [C++](tests/cpp_shadowing.lua) and [Lua and Python](tests/rendering.lua) |
+| Python attributes or PHP properties | [Members](lua/nvim-dap-virtual-text/members.lua) | [Member requests and edits](tests/members.lua) |
+| Missing files, parsers or queries | [Source](lua/nvim-dap-virtual-text/source.lua) and [health](lua/nvim-dap-virtual-text/health.lua) | [Health report](tests/annotations.lua) and [source failures](tests/rendering.lua) |
+| Work done per redraw | Session queue, capture collection and extmark cleanup | [Refresh benchmark](tests/refresh_benchmark.lua) |
 
-For a new user-facing option or command, update the [Neovim help](doc/nvim-dap-virtual-text.txt).
-For a live debugging walkthrough, see [Try it at a breakpoint](README.md#try-it-at-a-breakpoint).
+For a new option or command, update the [Neovim help](doc/nvim-dap-virtual-text.txt).
+For live debugging, see [Try it at a breakpoint](README.md#try-it-at-a-breakpoint).
 
 ## Run the rest of the suite
 
 These cases work with the same dependencies as the first test.
 
 ```bash
+run_test tests/lifecycle.lua
 run_test tests/annotations.lua
 run_test tests/scope_lookup.lua lua
 run_test tests/refresh_benchmark.lua
 ```
 
 The benchmark verifies the final marks and asserts counts of namespace clears,
-Tree-sitter scans and extmark writes. Its median timings help compare local runs.
+Tree-sitter scans and extmark writes. It also measures name reads for five
+recursive frames over 1,000 definitions and scope lookups for 500 sibling
+functions. Empty scopes and unrelated replies should perform no name reads.
+Compare `median_us` across repeated runs on the same machine with the same
+editor and dependencies. Keep CI assertions on work counts so runner load
+does not decide whether a test passes.
 
 For the language-specific cases, add parsers and queries to the temporary
 runtime path. The following Linux commands use a C compiler, curl, tar and jq.
-The pinned query checkout supplies the matching grammar revisions through its lockfile.
+The pinned checkout supplies query files and matching grammar revisions through
+its lockfile. CI uses these as test data. End users can choose any compatible
+query provider.
 
 ```bash
 git clone -q https://github.com/nvim-treesitter/nvim-treesitter.git "$DAP_TEST_DEPS/treesitter"
@@ -100,6 +125,7 @@ for lang in cpp php python; do
   cc -O1 -shared -fPIC -I "$src" "$src/parser.c" "$src/scanner.c" -o "$DAP_TEST_DEPS/parsers/parser/$lang.so"
 done
 
+run_test tests/rendering.lua
 run_test tests/cpp_shadowing.lua
 run_test tests/scope_lookup.lua php
 run_test tests/members.lua python
@@ -120,3 +146,16 @@ With Luacheck and StyLua on your path, run the same style checks as CI from the 
 ./scripts/style-check.sh
 stylua --check .
 ```
+
+CI also checks the plugin against Neovim 0.13.0 and nvim-dap type definitions.
+With `lua-language-server` (CI uses 3.19.2), `jq` and `nvim` on your path, keep
+`DAP_TEST_DEPS` set from the first test and run
+
+```bash
+./scripts/check-types.sh
+```
+
+The script creates a disposable LuaLS configuration. The workflow verifies
+the downloaded language server's checksum. Dependabot checks GitHub Actions
+weekly. When changing the Tree-sitter fixture revision, rebuild all three
+parsers and rerun the matrix together.
