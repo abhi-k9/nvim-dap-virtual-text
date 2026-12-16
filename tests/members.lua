@@ -99,4 +99,17 @@ for _, cmd in ipairs { 'setVariable', 'setExpression' } do
   vim.wait(0)
   assert(annotated('id', '5'))
 end
+-- A rename leaves the changedtick intact. Neither the delayed reply nor a
+-- new lookup in a pattern-matching sibling may annotate the renamed buffer.
+stopped(session, { threadId = 1, reason = 'step' })
+show 'id'
+local pending = #requests
+api.nvim_buf_set_name(buf, path .. '1')
+requests[pending](nil, body)
+vim.wait(0)
+assert(not require('nvim-dap-virtual-text.members').annotations(session, frame))
+frame.source.path = path .. '[1]'
+stopped(session, { threadId = 1, reason = 'step' })
+show 'id'
+assert(#requests == pending)
 print('PASS on-demand members and mutations for ' .. lang)

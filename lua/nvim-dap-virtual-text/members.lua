@@ -18,6 +18,21 @@ local source = require 'nvim-dap-virtual-text.source'
 ---@type table<dap.Session, DapVirtualTextMemberState>
 local states = setmetatable({}, { __mode = 'k' })
 
+-- A rename need not change the text. Release saved syntax nodes even when
+-- the adapter keeps the same frame and child handles until the next step.
+api.nvim_create_autocmd({ 'BufFilePost', 'BufUnload', 'BufWipeout' }, {
+  group = api.nvim_create_augroup('DapVirtualTextMembers', {}),
+  callback = function(event)
+    for _, state in pairs(states) do
+      for frame, entry in pairs(state.frames) do
+        if entry.buf == event.buf then
+          state.frames[frame] = nil
+        end
+      end
+    end
+  end,
+})
+
 function M.clear(session)
   states[session] = nil
 end
@@ -63,7 +78,7 @@ end
 function M.lookup(session, refresh)
   local frame = session.current_frame
   local buf = api.nvim_get_current_buf()
-  if not frame or not frame.source or source.buffer(frame.source.path) ~= buf then
+  if not frame or source.frame_buffer(frame, session.id) ~= buf then
     return vim.notify 'Open the selected stack frame to inspect a member.'
   end
   local object, name, node, lang = member_at_cursor(buf)
@@ -88,7 +103,7 @@ function M.lookup(session, refresh)
       or dap.session() ~= session
       or session.current_frame ~= frame
       or not session.stopped_thread_id
-      or not api.nvim_buf_is_loaded(buf)
+      or source.frame_buffer(frame, session.id) ~= buf
       or api.nvim_buf_get_changedtick(buf) ~= tick
     then
       return

@@ -185,7 +185,14 @@ function M.refresh(session)
   local previous = (history[session] or {})[session.stopped_thread_id] or {}
   local function render(frame)
     if frame and not failed[frame] then
-      renderer.set_virtual_text(frame, options, captures, previous[frame.id], members.annotations(session, frame))
+      renderer.set_virtual_text(
+        frame,
+        options,
+        captures,
+        previous[frame.id],
+        members.annotations(session, frame),
+        session.id
+      )
     end
   end
 
@@ -199,7 +206,7 @@ function M.refresh(session)
       end
     end
   end
-  renderer.render_stop_reason(stops[session], options)
+  renderer.render_stop_reason(stops[session], options, session.id)
 end
 
 function M.queue(session, seq)

@@ -1,23 +1,143 @@
 local M = {}
+local api = vim.api
+local uri = require 'vim.uri'
+local windows = vim.fn.has 'win32' == 1
 
----Resolve only loaded buffers. DAP paths can already be URIs (for example
----jdt://), and uri_to_bufnr would create buffers for missing remote files.
+-- Use the editor's absolute names. Expanding environment variables or simplifying
+-- ".." lexically would change literal dollars or paths through symlinks.
+local function filename(path)
+  if path:lower():match '^file:/' then
+    local host = path:match '^.-://([^/]+)'
+    if host and host:lower() ~= 'localhost' and not host:match '^%a:$' and not windows then
+      return path -- A remote authority is not a local Unix directory.
+    end
+    if uri.to_fname then
+      local ok, name = pcall(uri.to_fname, path)
+      if not ok then
+        return
+      end
+      path = name
+    else
+      -- 0.12's uri_to_fname treats the authority as a local directory.
+      path = path:sub(6):gsub('[?#].*$', '')
+      if host and host:lower() == 'localhost' then
+        path = path:sub(#host + 3)
+      end
+      path = uri.uri_decode(path):gsub('^///+', '/'):gsub('^/+(%a:)', '%1')
+    end
+  elseif path:match '^%a[%w+.-]+:/' then
+    return path -- Opaque adapter URI, including its query and fragment.
+  end
+  if path == '' or path:find('\0', 1, true) then
+    return
+  end
+  if windows then
+    path = path:gsub('\\', '/'):gsub('^%a:', string.upper)
+  end
+  if path:sub(1, 1) ~= '/' or path:find '/%.%.?/' then
+    path = vim.fn.fnamemodify(path, ':p')
+  end
+  return windows and path:gsub('\\', '/') or path
+end
+
+-- bufnr(string) matches patterns, and bufadd() can create a buffer. Index
+-- names once and follow buffer events, retaining no entries for missed paths.
+local names, buffers = {}, {}
+-- Cache at most one resolved alias per buffer. Verify it on every hit because
+-- replacing a symlink does not trigger a Neovim buffer event.
+local aliases, resolved = {}, {}
+local function index(buf, remove)
+  local old = names[buf]
+  if old and buffers[old] == buf then
+    buffers[old] = nil
+  end
+  names[buf] = nil
+  if resolved[buf] then
+    aliases[resolved[buf]], resolved[buf] = nil, nil
+  end
+  if not remove then
+    local name = filename(api.nvim_buf_get_name(buf))
+    if name then
+      names[buf], buffers[name] = name, buf
+    end
+  end
+end
+
+local initialized = false
+local function initialize()
+  api.nvim_create_autocmd({ 'BufNew', 'BufFilePost', 'BufWipeout' }, {
+    group = api.nvim_create_augroup('DapVirtualTextSources', {}),
+    callback = function(event)
+      index(event.buf, event.event == 'BufWipeout')
+    end,
+  })
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    index(buf, false)
+  end
+  initialized = true
+end
+
+---Resolve only loaded buffers, without loading or creating missing sources.
 ---@param path? string
 ---@return integer?
 function M.buffer(path)
   if not path or path == '' then
     return
   end
-  local buf = vim.fn.bufnr(path, false)
-  if buf == -1 and path:match '^file://' then
-    -- Neovim 0.13 moved the URI helpers under vim.uri.
-    local uri = require 'vim.uri'
-    local to_fname = uri.to_fname or uri.uri_to_fname
-    buf = vim.fn.bufnr(to_fname(path), false)
+  if not initialized then
+    initialize()
   end
-  if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
+  local name = filename(path)
+  if not name then
+    return
+  end
+  local buf = buffers[name]
+  if buf then
+    if api.nvim_buf_is_loaded(buf) and filename(api.nvim_buf_get_name(buf)) == name then
+      return buf
+    end
+    return
+  end
+  if name:match '^%a[%w+.-]+:/' then
+    return
+  end
+  -- A link may change between stops. Ask the filesystem before accepting
+  -- an alias, including when the buffer was originally opened via the link.
+  local real = vim.uv.fs_realpath(name)
+  if not real then
+    return
+  end
+  buf = buffers[filename(real)] or aliases[real]
+  if buf and api.nvim_buf_is_loaded(buf) and vim.uv.fs_realpath(api.nvim_buf_get_name(buf)) == real then
     return buf
   end
+  if vim.fn.bufloaded(name) == 1 then
+    for candidate in pairs(names) do
+      if api.nvim_buf_is_loaded(candidate) and vim.uv.fs_realpath(api.nvim_buf_get_name(candidate)) == real then
+        if resolved[candidate] then
+          aliases[resolved[candidate]] = nil
+        end
+        aliases[real], resolved[candidate] = candidate, real
+        return candidate
+      end
+    end
+  end
+end
+
+-- nvim-dap names adapter-owned buffers by session and handle. Their path
+-- can be just a display hint and must never select a local file by itself.
+function M.frame_buffer(frame, session_id)
+  local source = frame and frame.source
+  if not source then
+    return
+  end
+  if (source.sourceReference or 0) > 0 then
+    if session_id then
+      return M.buffer(('dap-src://%d/%d/%s'):format(session_id, source.sourceReference, source.path or ''))
+    end
+    return
+  end
+  return M.buffer(source.path)
 end
 
 ---Resolve the parser the renderer will use. Health also needs the detected filetype and language
