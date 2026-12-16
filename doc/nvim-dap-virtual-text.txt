@@ -160,7 +160,10 @@ Invalid locals query
 <
     The renderer skips a broken query and warns once per distinct error.
 
-Remote sources
+Source paths and remote sources
+    Filenames are literal, including brackets, dollar signs and spaces.
+    A file URI identifies the decoded filename. A positive sourceReference
+    selects only the matching session's loaded dap-src:// buffer.
     Configure the adapter's source mapping so a frame points to the file
     or URI open in Neovim. Unloaded buffers and unavailable paths are
     skipped. The plugin cannot retrieve remote sources from the adapter.

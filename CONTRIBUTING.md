@@ -71,6 +71,24 @@ exercise focus changes, exception details and close callbacks.
 | Member requests and values | [Members](lua/nvim-dap-virtual-text/members.lua) | Per session and stop, keyed by child handle. A successful write also invalidates them. Replies must match the focused frame and buffer revision. |
 | Marks and inspection ranges | Renderer | Clear only buffers marked by the previous render. Save the raw value before grouping labels. |
 
+### Source identity
+
+Start with [the source fixture](tests/source.lua). It opens `sample1.lua`
+and stops in `sample[1].lua`. Neovim interprets string arguments to
+`bufnr()` as patterns. Calling `bufadd()` would create the missing target.
+Instead, [source.lua](lua/nvim-dap-virtual-text/source.lua) indexes buffer
+names on first use and updates the index on creation, rename and wipeout.
+Each hit checks the live name and loaded state. Only a filesystem alias
+can require a second search, and a cached alias is verified on each use.
+
+The renderer, stop reasons and member requests all resolve the same frame.
+A positive reference selects the session-specific `dap-src://` buffer named
+by nvim-dap. Its path hint alone could identify a different local file.
+Rename and unload discard inspection ranges and saved member nodes.
+[The source benchmark](tests/source_benchmark.lua) compares median times
+in microseconds over 101 batches of ten lookups or redraws with 10 and
+2,000 named buffers. Keep timing informational and verify the marks.
+
 ## Choose a starting point for a change
 
 | Behavior | Start here | Regression test |
@@ -126,6 +144,8 @@ for lang in cpp php python; do
 done
 
 run_test tests/rendering.lua
+run_test tests/source.lua
+run_test tests/source_benchmark.lua
 run_test tests/cpp_shadowing.lua
 run_test tests/scope_lookup.lua php
 run_test tests/members.lua python

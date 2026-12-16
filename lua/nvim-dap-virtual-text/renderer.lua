@@ -124,8 +124,9 @@ end
 ---@param cache? table Buffer number to captures, or false when the parser was unavailable.
 ---@param last_scopes? table Previous stop's scopes for this session, thread and frame ID.
 ---@param members? DapVirtualTextMembers Member nodes and values saved by members.lookup for this frame.
-function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
-  if not stackframe or not stackframe.scopes or not stackframe.source or not stackframe.source.path then
+---@param session_id? integer
+function M.set_virtual_text(stackframe, options, cache, last_scopes, members, session_id)
+  if not stackframe or not stackframe.scopes then
     return
   end
   -- An empty reply still clears the previous annotations in session.refresh,
@@ -133,7 +134,7 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
   if not members and not scopes.has_variables(stackframe.scopes) then
     return
   end
-  local buf = source.buffer(stackframe.source.path)
+  local buf = source.frame_buffer(stackframe, session_id)
   if not buf then
     return
   end
@@ -219,7 +220,7 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members)
 end
 
 -- The focused stop has one reason mark. A later exceptionInfo reply replaces its provisional label.
-function M.render_stop_reason(stop, options)
+function M.render_stop_reason(stop, options, session_id)
   if reason_mark and api.nvim_buf_is_valid(reason_mark.buf) then
     api.nvim_buf_del_extmark(reason_mark.buf, hl_namespace, reason_mark.id)
   end
@@ -229,7 +230,7 @@ function M.render_stop_reason(stop, options)
     return
   end
 
-  local buf = source.buffer(frame.source.path)
+  local buf = source.frame_buffer(frame, session_id)
   if not buf or frame.line < 1 or frame.line > api.nvim_buf_line_count(buf) then
     return
   end
@@ -246,6 +247,24 @@ function M.render_stop_reason(stop, options)
   })
   reason_mark = { buf = buf, id = id }
 end
+
+-- Renaming keeps both the buffer number and changedtick. Discard the old
+-- file's marks and inspection ranges immediately, even while still paused.
+api.nvim_create_autocmd({ 'BufFilePost', 'BufUnload', 'BufWipeout' }, {
+  group = api.nvim_create_augroup('DapVirtualTextAnnotations', {}),
+  callback = function(event)
+    local buf = event.buf
+    if marked_buffers[buf] then
+      if api.nvim_buf_is_loaded(buf) then
+        api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
+      end
+      marked_buffers[buf], values_at[buf] = nil, nil
+      if reason_mark and reason_mark.buf == buf then
+        reason_mark = nil
+      end
+    end
+  end,
+})
 
 -- A refresh replaces all annotations for the focused session. Only visit buffers
 -- we marked, including those with a stop reason but no variable annotations.

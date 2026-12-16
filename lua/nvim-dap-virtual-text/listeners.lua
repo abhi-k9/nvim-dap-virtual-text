@@ -109,13 +109,13 @@ local function on_stack(session, err, body, request, seq)
     end
     if stop.reason then
       for _, frame in ipairs(frames) do
-        if frame.source and frame.source.path then
+        if frame.source and (frame.source.path or (frame.source.sourceReference or 0) > 0) then
           stop.frame = frame
           break
         end
       end
       if session == dap.session() then
-        renderer.render_stop_reason(stop, options)
+        renderer.render_stop_reason(stop, options, session.id)
       end
     end
   end
@@ -186,7 +186,7 @@ function M.install()
         or response.description
         or response.exceptionId
       if session == dap.session() then
-        renderer.render_stop_reason(stop, options)
+        renderer.render_stop_reason(stop, options, session.id)
       end
     end
   end

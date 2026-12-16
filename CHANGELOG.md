@@ -4,6 +4,10 @@
 
 ### Debugger behavior
 
+- Keep values, stop reasons and member inspection on the exact loaded
+  source. Renaming a buffer clears stale annotations. A debugger source
+  reference can no longer annotate a local file with the same path hint.
+
 - Successful step and continue responses invalidate the old stop even when
   the adapter omits a continued event. Forced refresh cannot restore running
   frames. A failed scope request clears values from the previous frame.
