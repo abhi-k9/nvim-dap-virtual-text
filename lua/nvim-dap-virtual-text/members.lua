@@ -37,6 +37,13 @@ function M.clear(session)
   states[session] = nil
 end
 
+function M.clear_all()
+  -- Preserve weak keys and invalidate callbacks holding the old state objects.
+  for session in pairs(states) do
+    states[session] = nil
+  end
+end
+
 function M.annotations(session, frame)
   local state = states[session]
   return state and state.frames[frame]

@@ -1,4 +1,4 @@
--- nvim --headless -u NONE --cmd "set rtp+=.,/path/to/nvim-dap" -l tests/refresh_benchmark.lua
+-- Assert redraw work independently of machine speed. Timings are informational.
 local api = vim.api
 local dap = require 'dap'
 local plugin = require 'nvim-dap-virtual-text'
@@ -186,3 +186,13 @@ api.nvim_buf_set_lines(buf, 0, -1, false, functions)
 frames[1].scopes = { { variables = variables } }
 frames[1].column = 24
 measure_large('500 sibling scopes', plugin.refresh, 500, 500, 1)
+
+-- Real Lua queries also capture the top-level chunk. Unique definitions at
+-- that level need no per-name scope walks, even when every variable matches.
+vim.treesitter.query.set('lua', 'locals', '(chunk) @local.scope\n(identifier) @local.definition')
+local locals = {}
+for i = 1, #variables do
+  locals[i] = 'local f' .. i .. ' = 1'
+end
+api.nvim_buf_set_lines(buf, 0, -1, false, locals)
+measure_large('500 top-level Lua locals', plugin.refresh, 500, 0, 500)

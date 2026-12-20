@@ -139,6 +139,37 @@ do
   assert(marks()[1] == 'value = recovered')
 end
 
+-- nvim-dap removes the exiting thread but can leave current_frame pointing
+-- at it. No queued or manual redraw may bring that thread's values back.
+do
+  local s = paused { clear_on_continue = false }
+  s.threads[2] = { id = 2, stopped = false }
+  event(s, 'thread', { reason = 'exited', threadId = 2 })
+  assert(marks()[1] == 'value = old', 'another thread cleared the selected frame')
+  event(s, 'thread', { reason = 'exited', threadId = 1 })
+  assert(#marks() == 0, 'exited thread retained annotations')
+  plugin.refresh()
+  assert(#marks() == 0, 'manual refresh restored an exited thread')
+end
+
+-- A failed reload leaves nvim-dap's old scopes on that frame. Hide only the
+-- affected frame and accept fresh values when its next request succeeds.
+do
+  local s, sent = paused { all_frames = true }
+  local extra = frame(2, 'caller')
+  extra.scopes = { { variablesReference = 102, variables = { { name = 'value', value = 'caller' } } } }
+  s.threads[1].frames[2] = extra
+  plugin.refresh()
+  assert(#marks() == 2)
+  s:_request_scopes(extra)
+  response(s, sent[1], nil, 'caller unavailable')
+  assert(vim.deep_equal(marks(), { 'value = old' }), 'stale caller survived failed reload')
+  s:_request_scopes(extra)
+  response(s, sent[2], { scopes = { { name = 'Locals', variablesReference = 102 } } })
+  response(s, sent[3], { variables = { { name = 'value', value = 'new caller' } } })
+  assert(#marks() == 2 and vim.tbl_contains(marks(), 'value = new caller'))
+end
+
 paused()
 plugin.setup { enabled = false, enable_commands = false }
 assert(not plugin.is_enabled() and #marks() == 0)

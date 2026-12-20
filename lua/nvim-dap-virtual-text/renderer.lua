@@ -1,9 +1,5 @@
---
--- renderer.lua
--- Copyright (C) 2020 Stephan Seitz <stephan.seitz@fau.de>
---
--- Distributed under terms of the GPLv3 license.
---
+-- Copyright (C) 2020 Stephan Seitz
+-- SPDX-License-Identifier: GPL-3.0-only
 
 -- Format matched values and place extmarks. Inspect reads the same render's source ranges.
 local M = {}
@@ -78,6 +74,29 @@ local function record_value(buf, row, col, end_row, end_col, raw)
       end_col = line == end_row and end_col or math.huge,
       raw = raw,
     })
+  end
+end
+
+-- A filetype plugin may leave commentstring unset. Keep the label visible
+-- in that case, and treat percent signs in the value as literal text.
+local function comment(buf, text, options)
+  local template = options.commented and vim.bo[buf].commentstring
+  if template and template ~= '' then
+    return (template:gsub('%%s', { ['%s'] = text }))
+  end
+  return text
+end
+
+-- Never print a formatter exception or fall back to the raw value. The
+-- callback may be deliberately hiding sensitive variables.
+local function format_value(variable, buf, frame, node, options)
+  local ok, text = pcall(options.display_callback, variable, buf, frame, node, options)
+  if not ok or (text ~= nil and type(text) ~= 'string') then
+    vim.notify_once('display_callback failed or returned a value other than a string or nil.', vim.log.levels.WARN)
+    return
+  end
+  if text then
+    return options.text_prefix .. comment(buf, compact(text, options.max_value_width), options)
   end
 end
 
@@ -161,8 +180,20 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members, se
   local function annotate(node, name, member)
     local variable = member and member.variable or variables[name]
     local filter = options.filter_references_pattern
-    if not variable or (filter and variable.value:find(filter)) then
+    if not variable then
       return
+    end
+    if filter then
+      -- Lua can accept a pattern on the empty setup probe and only report
+      -- a malformed suffix when a particular adapter value matches its prefix.
+      local ok, match = pcall(string.find, variable.value, filter)
+      if not ok then
+        vim.notify_once('Invalid filter_references_pattern. Check the Lua pattern or disable it.', vim.log.levels.WARN)
+        return
+      end
+      if match then
+        return
+      end
     end
     local row, col, end_row, end_col = node:range()
     if not member and options.only_first_definition and not options.all_references then
@@ -179,15 +210,10 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members, se
     local changed = options.highlight_changed_variables
       and variable.value ~= (previous and previous.value)
       and (options.highlight_new_as_changed or previous)
-    local text = options.display_callback(variable, buf, stackframe, node, options)
+    local text = format_value(variable, buf, stackframe, node, options)
     if not text then
       return
     end
-    text = compact(text, options.max_value_width)
-    if options.commented then
-      text = vim.bo[buf].commentstring:gsub('%%s', { ['%s'] = text })
-    end
-    text = options.text_prefix .. text
     record_value(buf, row, col, end_row, end_col, variable.value)
 
     local labels = lines[row] or {}
@@ -214,8 +240,17 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members, se
   end
 
   scopes.each(captures, buf, stackframe, variables, member_items, annotate)
-  for row, labels in pairs(lines) do
-    draw_line(buf, row, labels, options)
+  local function draw()
+    for row, labels in pairs(lines) do
+      draw_line(buf, row, labels, options)
+    end
+  end
+  -- strdisplaywidth uses the current buffer's tab settings. Switch context
+  -- once per background frame, only when positioning labels by screen column.
+  if options.virt_text_win_col and not options.virt_lines and buf ~= api.nvim_get_current_buf() then
+    api.nvim_buf_call(buf, draw)
+  else
+    draw()
   end
 end
 
@@ -236,10 +271,8 @@ function M.render_stop_reason(stop, options, session_id)
   end
   local exception = stop.reason == 'exception'
   local prefix = exception and options.error_prefix or options.info_prefix
-  local message = prefix .. (stop.detail or ('Stopped due to ' .. stop.reason))
-  if options.commented then
-    message = vim.bo[buf].commentstring:gsub('%%s', { ['%s'] = message })
-  end
+  local detail = stop.detail and stop.detail:gsub('[\r\n]+', ' ') or ('Stopped due to ' .. stop.reason)
+  local message = comment(buf, prefix .. detail, options)
   local id = set_mark(buf, frame.line - 1, 0, {
     hl_mode = 'combine',
     virt_text = { { message, exception and 'NvimDapVirtualTextError' or 'NvimDapVirtualTextInfo' } },
@@ -248,35 +281,33 @@ function M.render_stop_reason(stop, options, session_id)
   reason_mark = { buf = buf, id = id }
 end
 
+local function clear_buffer(buf)
+  if not marked_buffers[buf] then
+    return
+  end
+  if api.nvim_buf_is_loaded(buf) then
+    api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
+  end
+  marked_buffers[buf], values_at[buf] = nil, nil
+  if reason_mark and reason_mark.buf == buf then
+    reason_mark = nil
+  end
+end
+
 -- Renaming keeps both the buffer number and changedtick. Discard the old
 -- file's marks and inspection ranges immediately, even while still paused.
 api.nvim_create_autocmd({ 'BufFilePost', 'BufUnload', 'BufWipeout' }, {
   group = api.nvim_create_augroup('DapVirtualTextAnnotations', {}),
   callback = function(event)
-    local buf = event.buf
-    if marked_buffers[buf] then
-      if api.nvim_buf_is_loaded(buf) then
-        api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
-      end
-      marked_buffers[buf], values_at[buf] = nil, nil
-      if reason_mark and reason_mark.buf == buf then
-        reason_mark = nil
-      end
-    end
+    clear_buffer(event.buf)
   end,
 })
 
--- A refresh replaces all annotations for the focused session. Only visit buffers
--- we marked, including those with a stop reason but no variable annotations.
+-- Refresh work scales with the number of annotated buffers.
 function M.clear_virtual_text()
   for buf in pairs(marked_buffers) do
-    if api.nvim_buf_is_valid(buf) then
-      api.nvim_buf_clear_namespace(buf, hl_namespace, 0, -1)
-    end
-    marked_buffers[buf] = nil
-    values_at[buf] = nil
+    clear_buffer(buf)
   end
-  reason_mark = nil
 end
 
 return M

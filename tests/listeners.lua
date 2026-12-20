@@ -1,5 +1,4 @@
--- From the fork root with nvim-dap on the runtime path:
--- nvim --headless -u NONE --cmd "set rtp+=.,/path/to/nvim-dap" -l tests/listeners.lua
+-- Drive the plugin's listeners directly to vary response order and session focus.
 local dap = require 'dap'
 local Session = require 'dap.session'
 local plugin_id = 'nvim-dap-virtual-text'
@@ -254,6 +253,9 @@ for _, pos in ipairs { 'inline', 'eol' } do
     equal(marks()[1][4].virt_text[1][2], 'NvimDapVirtualTextError')
     details(s, 2)
     equal(rendered_values(), { '  RangeError: bad index' })
+    -- Adapter descriptions may include a traceback. Keep the extmark on one line.
+    dap.listeners.after.exceptionInfo[plugin_id](s, nil, { description = 'bad\r\nindex' }, { threadId = 1 }, 2)
+    equal(rendered_values(), { '  bad index' })
     stop(s, 'data breakpoint', 3)
     plugin.refresh(s)
     equal(rendered_values(), { '  Stopped due to data breakpoint' })

@@ -1,9 +1,6 @@
---
--- session.lua
--- Copyright (C) 2020 Stephan Seitz <stephan.seitz@fau.de>
---
--- Distributed under terms of the GPLv3 license.
---
+-- Copyright (C) 2020 Stephan Seitz
+-- SPDX-License-Identifier: GPL-3.0-only
+
 -- This module owns the lifetime of a pause. A debugger may keep current_frame
 -- while running, so automatic and manual redraws must consult the same state.
 local dap = require 'dap'
@@ -40,6 +37,11 @@ local function snapshot_thread(session, thread_id)
   if not thread_id then
     return
   end
+  -- Avoid copying or retaining debugger values when no comparison is needed.
+  if not options.enabled or not options.highlight_changed_variables then
+    history[session] = nil
+    return
+  end
   local frames = {}
   local thread = session.threads and session.threads[thread_id]
   for _, frame in ipairs(thread and thread.frames or {}) do
@@ -64,6 +66,17 @@ function M.invalidate(session)
     pending = nil
   end
   members.clear(session)
+end
+
+-- Disabling is global. Keep stop identities to reject delayed replies after
+-- re-enabling, but release adapter values from background sessions as well.
+function M.clear_values()
+  pending = nil
+  for session in pairs(history) do
+    history[session] = nil
+  end
+  members.clear_all()
+  renderer.clear_virtual_text()
 end
 
 -- A nil entry lets users enable the plugin during an existing pause.
@@ -94,22 +107,13 @@ function M.start(session, event)
   end
 end
 
-function M.forget_thread(session, thread)
-  if history[session] then
-    history[session][thread] = nil
-  end
-end
-
--- Clear object references even when the user keeps the last values visible
--- between stops. Only a session exit discards the comparison baseline.
-function M.resume(session, exited)
+-- Closing a thread ends its display even if values would normally be kept
+-- between steps. Keep other threads' comparison baselines in the same session.
+local function end_stop(session, clear)
   M.invalidate(session)
   stops[session] = false
-  if exited then
-    history[session] = nil
-  end
   if session == dap.session() then
-    if exited or options.clear_on_continue then
+    if clear then
       renderer.clear_virtual_text()
     else
       renderer.render_stop_reason(nil, options)
@@ -117,10 +121,34 @@ function M.resume(session, exited)
   end
 end
 
+function M.resume(session, exited)
+  if exited then
+    history[session] = nil
+  end
+  end_stop(session, exited or options.clear_on_continue)
+end
+
+function M.forget_thread(session, thread)
+  if history[session] then
+    history[session][thread] = nil
+  end
+  local stop = stops[session]
+  if thread == (stop and stop.thread or session.stopped_thread_id) then
+    end_stop(session, true)
+  end
+end
+
 -- Remember a failed reload independently of the last scopes still on the frame.
 local failed = setmetatable({}, { __mode = 'k' })
-function M.scope_result(frame, err)
-  failed[frame] = err and true or nil
+-- nvim-dap can retain a frame after a failed request or resume. Health and
+-- member inspection must agree on whether that selection is still usable.
+function M.selected_frame(session)
+  if session and session.stopped_thread_id and M.current(session) then
+    local stop = stops[session]
+    if not (stop and stop.stack_failed) and not failed[session.current_frame] then
+      return session.current_frame
+    end
+  end
 end
 
 local function extra_frames(session)
@@ -128,12 +156,29 @@ local function extra_frames(session)
   return thread and thread.frames
 end
 
--- Variable replies also come from the REPL and other extensions. A child
--- lookup schedules its own refresh once it has validated the source range.
-function M.uses_reference(session, ref)
-  if not ref then
+-- Scope requests for a caller can finish after the selected frame's render.
+-- Recover the frame by ID only within this stop's displayed thread.
+function M.scope_result(session, frame_id, err)
+  local frame = session.current_frame
+  if not frame or frame.id ~= frame_id then
+    frame = nil
+    for _, candidate in ipairs(extra_frames(session) or {}) do
+      if candidate.id == frame_id then
+        frame = candidate
+        break
+      end
+    end
+  end
+  if frame then
+    failed[frame] = err and true or nil
     return true
   end
+  return false
+end
+
+-- Variable replies also come from the REPL and other extensions. A child
+-- lookup schedules its own refresh once it has validated the source range.
+local function uses_reference(session, ref)
   local function matches(frame)
     if not frame or not frame.scopes then
       return false
@@ -182,14 +227,15 @@ function M.refresh(session)
     return
   end
   local captures = {}
-  local previous = (history[session] or {})[session.stopped_thread_id] or {}
+  local baseline = options.highlight_changed_variables and history[session] or nil
+  local previous = baseline and baseline[session.stopped_thread_id]
   local function render(frame)
     if frame and not failed[frame] then
       renderer.set_virtual_text(
         frame,
         options,
         captures,
-        previous[frame.id],
+        previous and previous[frame.id],
         members.annotations(session, frame),
         session.id
       )
@@ -209,7 +255,7 @@ function M.refresh(session)
   renderer.render_stop_reason(stops[session], options, session.id)
 end
 
-function M.queue(session, seq)
+function M.queue(session, seq, ref)
   if
     not options.enabled
     or session ~= dap.session()
@@ -224,6 +270,11 @@ function M.queue(session, seq)
     and pending.session == session
     and pending.thread == session.stopped_thread_id
   then
+    return
+  end
+  -- Searching every frame can be costly. Check the handle only if the
+  -- reply could actually schedule a new redraw for this selection.
+  if ref and not uses_reference(session, ref) then
     return
   end
   -- Several scope and variable replies can arrive before the next redraw.

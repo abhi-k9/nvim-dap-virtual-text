@@ -169,7 +169,7 @@ function M.locals(lang)
     return query
   end
   vim.notify_once(
-    ('Invalid locals query for %s. Check the parser and queries on runtimepath. %s'):format(lang, tostring(query)),
+    ('Invalid locals query for %s. Check the parser and queries on runtimepath.'):format(lang),
     vim.log.levels.WARN
   )
   return nil

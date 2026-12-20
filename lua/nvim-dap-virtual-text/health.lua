@@ -29,7 +29,7 @@ function M.check()
   local buf = source_buffer()
   local source = require 'nvim-dap-virtual-text.source'
   local parser, lang, ft = source.parser(buf)
-  health.info(('Buffer %d (%s), filetype %s'):format(buf, vim.api.nvim_buf_get_name(buf), ft ~= '' and ft or '(unset)'))
+  health.info(('Buffer %d, filetype %s'):format(buf, ft ~= '' and ft or '(unset)'))
   if parser then
     health.ok('Tree-sitter parser loaded for ' .. lang)
     if source.locals(lang) then
@@ -47,15 +47,13 @@ function M.check()
   if not require('nvim-dap-virtual-text').is_enabled() then
     health.warn 'Virtual text is disabled.'
   end
-  local session = dap.session()
-  local state = require 'nvim-dap-virtual-text.session'
-  -- The adapter can leave a frame object behind after execution resumes.
-  if not session or not session.stopped_thread_id or not session.current_frame or not state.current(session) then
+  local frame = require('nvim-dap-virtual-text.session').selected_frame(dap.session())
+  if not frame then
     return health.info 'No selected stack frame. Stop at a breakpoint to check adapter variables.'
   end
   -- Inspect the frame nvim-dap already loaded. Running a health check should issue no DAP requests.
   local count = 0
-  for _, scope in ipairs(session.current_frame.scopes or {}) do
+  for _, scope in ipairs(frame.scopes or {}) do
     count = count + vim.tbl_count(scope.variables or {})
   end
   if count > 0 then

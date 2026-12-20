@@ -1,70 +1,48 @@
-name: Headless regressions
+name: CI
 
-on: [push, pull_request]
+# Validate pull requests once per update and the resulting master on merge.
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   regressions:
     runs-on: ubuntu-latest
-    # Nightly is an early warning. Both released versions remain required.
+    timeout-minutes: 15
+    # Cover the fork's minimum and both releases supported by nvim-dap.
     continue-on-error: ${{ matrix.neovim == 'nightly' }}
     strategy:
       fail-fast: false
       matrix:
-        neovim: ['0.12.0', '0.13.0', 'nightly']
+        neovim: ['0.12.0', '0.12.7', '0.13.0', 'nightly']
     steps:
-      - uses: actions/checkout@v7
-      - name: Install Neovim, nvim-dap and Tree-sitter fixtures
-        working-directory: ${{ runner.temp }}
-        shell: bash
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Neovim and pinned test fixtures
+        env:
+          RELEASE: ${{ matrix.neovim }}
         run: |
-          release='${{ matrix.neovim }}'
-          if [[ $release != nightly ]]; then release="v$release"; fi
-          curl -fsSL "https://github.com/neovim/neovim/releases/download/$release/nvim-linux-x86_64.tar.gz" | tar xz
-          echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
-          fetch() {
-            mkdir -p "$3"
-            curl -fsSL "https://codeload.github.com/$1/tar.gz/$2" | tar -xz --strip-components=1 -C "$3"
-          }
-          fetch mfussenegger/nvim-dap cfa2d58f4537aca6ca83e2de1a0d9f1491121264 dap
-          fetch nvim-treesitter/nvim-treesitter cf12346a3414fa1b06af75c79faebe7f76df080a treesitter
-          mkdir -p parsers/parser
-          # Neovim bundles Lua. Build the other fixture parsers at revisions matching the locals queries.
-          for lang in cpp php python; do
-            rev=$(jq -r --arg lang "$lang" '.[$lang].revision' treesitter/lockfile.json)
-            fetch "tree-sitter/tree-sitter-$lang" "$rev" "$lang"
-            src="$lang/src"
-            if [[ $lang == php ]]; then src=php/php/src; fi
-            cc -O1 -shared -fPIC -I "$src" "$src/parser.c" "$src/scanner.c" -o "parsers/parser/$lang.so"
-          done
-      - name: Run headless tests and check refresh work counts
-        shell: bash
-        run: |
-          run() {
-            nvim --headless -u NONE -i NONE --cmd "set rtp+=.,$RUNNER_TEMP/dap,$RUNNER_TEMP/parsers,$RUNNER_TEMP/treesitter" -l "$@"
-          }
-          run tests/listeners.lua
-          run tests/lifecycle.lua
-          run tests/annotations.lua
-          run tests/rendering.lua
-          run tests/source.lua
-          run tests/source_benchmark.lua
-          run tests/cpp_shadowing.lua
-          run tests/scope_lookup.lua lua
-          run tests/scope_lookup.lua php
-          run tests/members.lua python
-          run tests/members.lua php
-          run tests/refresh_benchmark.lua
-      - name: Check plugin types against Neovim and nvim-dap
+          export DAP_TEST_DEPS
+          DAP_TEST_DEPS=$(mktemp -d)
+          echo "DAP_TEST_DEPS=$DAP_TEST_DEPS" >> "$GITHUB_ENV"
+          echo "$DAP_TEST_DEPS/nvim/bin" >> "$GITHUB_PATH"
+          ./scripts/install-test-deps.sh "$RELEASE" fixtures
+      - name: Run headless regressions and work-count benchmarks
+        run: ./scripts/test.sh
+      - name: Check style and types against Neovim and nvim-dap
         if: matrix.neovim == '0.13.0'
-        shell: bash
         run: |
-          version=3.19.2
-          archive="$RUNNER_TEMP/luals.tar.gz"
-          curl -fsSL "https://github.com/LuaLS/lua-language-server/releases/download/$version/lua-language-server-$version-linux-x64.tar.gz" -o "$archive"
-          echo "93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947  $archive" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/luals"
-          tar xzf "$archive" -C "$RUNNER_TEMP/luals"
-          PATH="$RUNNER_TEMP/luals/bin:$PATH" DAP_TEST_DEPS="$RUNNER_TEMP" ./scripts/check-types.sh
+          ./scripts/install-test-deps.sh tools
+          export PATH="$DAP_TEST_DEPS/bin:$DAP_TEST_DEPS/luals/bin:$PATH"
+          ./scripts/style-check.sh
+          ./scripts/check-types.sh

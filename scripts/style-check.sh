@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
-
-# Run from the repository root so Luacheck picks up .luacheckrc and includes the headless tests.
+# Use the repository's Luacheck and StyLua settings for the plugin and tests.
+set -euo pipefail
 luacheck . --codes
+stylua --check .

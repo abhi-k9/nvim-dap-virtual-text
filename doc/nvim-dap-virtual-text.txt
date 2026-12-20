@@ -13,7 +13,7 @@ Getting started                                       *dap-virtual-text-setup*
 This fork requires Neovim 0.12 or later.
 
 Configure nvim-dap with a debug adapter. Install the Tree-sitter parser and
-locals query for your language, then call setup from your Neovim config: >lua
+locals query for your language, then call setup from your Neovim config. >lua
 
     require('nvim-dap-virtual-text').setup()
 <
@@ -44,7 +44,9 @@ In the Lua examples below, vt is require('nvim-dap-virtual-text').
 :DapVirtualTextInspect                                *:DapVirtualTextInspect*
     With the cursor on an annotated identifier, open the adapter's full value
     in a floating window. Formatting and width limits apply only to the
-    annotation. Lua: vt.inspect()
+    annotation. Shortening or masking the label still leaves the raw value
+    available here. Return nil from display_callback to omit it entirely.
+    Lua: vt.inspect()
 
 :DapVirtualTextShowMember                          *:DapVirtualTextShowMember*
     While paused in the selected frame's buffer, put the cursor on a direct
@@ -53,7 +55,8 @@ In the Lua examples below, vt is require('nvim-dap-virtual-text').
     the adapter supplies it. Lookups for the same object share a successful
     request for the current stop. A successful setVariable or setExpression
     clears cached children and pending lookups. Run the command again for
-    the new value. Only direct named members are supported.
+    the new value. Calls, dynamic keys and chained lookups are unsupported.
+    The plugin requests children by handle and never evaluates source text.
     Lua: vt.show_member()
 
 ==============================================================================
@@ -91,7 +94,7 @@ Placement and formatting ~
 
   virt_text_pos = 'inline'      Use 'eol' for end-of-line annotations.
                                 See |nvim_buf_set_extmark()|.
-  commented = false             Wrap text using the buffer's 'commentstring'.
+  commented = false             Wrap labels with 'commentstring' when set.
   max_value_width = nil         Limit formatted text to a positive integer
                                 number of display cells including the ellipsis.
                                 nil (initially) or false means unlimited.
@@ -119,11 +122,16 @@ Custom formatter ~
   to display, or nil to omit that annotation. The default collapses whitespace
   in variable.value and displays " = value" inline or "name = value" elsewhere.
   The callback receives the DAP variable, buffer number, DAP stack frame,
-  Tree-sitter node and active options. For example, to omit one variable: >lua
+  Tree-sitter node and active options. If the callback raises an error or
+  returns an unexpected type, the plugin skips that value and warns once.
+
+  To replace the deprecated pattern filter, set filter_references_pattern to
+  false and omit unwanted variables in the callback. >lua
 
     require('nvim-dap-virtual-text').setup({
-      display_callback = function(variable, buf, stackframe, node, options)
-        if variable.name == 'debug_log' then
+      filter_references_pattern = false,
+      display_callback = function(variable, _buf, _frame, _node, options)
+        if variable.name == 'debug_log' or variable.value:find('<module') then
           return nil
         end
         local inline = options.virt_text_pos == 'inline'
@@ -158,7 +166,7 @@ Invalid locals query
     queries are loaded, replacing python with your language. >lua
         vim.print(vim.treesitter.query.get_files('python', 'locals'))
 <
-    The renderer skips a broken query and warns once per distinct error.
+    The renderer skips a broken query and warns once per language.
 
 Source paths and remote sources
     Filenames are literal, including brackets, dollar signs and spaces.
@@ -173,7 +181,8 @@ Unexpected or stale values
     clear_on_continue to clear them on a successful step or resume.
     A failed scope request can leave a frame without values. Check the
     adapter log and pause again to request new scopes. Forced refresh
-    only redraws data already available in nvim-dap.
+    only redraws data already available in nvim-dap. Exiting the selected
+    thread clears its annotations even with clear_on_continue disabled.
 
 Shadowed names and recursive calls
     The nearest enclosing declaration wins when the locals query captures

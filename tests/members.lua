@@ -112,4 +112,19 @@ frame.source.path = path .. '[1]'
 stopped(session, { threadId = 1, reason = 'step' })
 show 'id'
 assert(#requests == pending)
+-- Disabling while focused on a different session must discard the original
+-- session's children and callbacks too, even if the adapter reuses the ID.
+frame.source.path = api.nvim_buf_get_name(buf)
+show 'id'
+local last = #requests
+assert(last == pending + 1)
+dap.set_session { id = 2, config = { name = 'other' } }
+plugin.disable()
+dap.set_session(session)
+plugin.enable()
+requests[last](nil, body)
+vim.wait(0)
+assert(not annotated('id', '5'), 'disabled session accepted a pending response')
+show 'id'
+assert(#requests == last + 1, 'disable retained cached children')
 print('PASS on-demand members and mutations for ' .. lang)

@@ -1,6 +1,4 @@
--- Run with nvim-dap and the chosen parser on the runtime path:
--- nvim --headless -u NONE --cmd "set rtp+=.,/path/to/nvim-dap" -l tests/scope_lookup.lua lua
--- Use "php" to check both name-only and whole-variable PHP captures.
+-- Exercise scope precedence with Lua and both PHP identifier capture styles.
 local lang = assert(arg[1], 'expected lua or php')
 assert(lang == 'lua' or lang == 'php')
 local plugin = require 'nvim-dap-virtual-text'

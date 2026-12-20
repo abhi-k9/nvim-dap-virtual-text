@@ -150,4 +150,5 @@ end, 20)
 if not complete then
   error(('Timed out waiting for %q in the health report. Received:\n%s'):format(missing, report))
 end
+assert(not report:find(path, 1, true), 'health report revealed the source path')
 print 'PASS rendering, popup, history, queued replies and health'

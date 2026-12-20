@@ -1,9 +1,6 @@
---
--- nvim-dap-virtual-text.lua
--- Copyright (C) 2020 Stephan Seitz <stephan.seitz@fau.de>
---
--- Distributed under terms of the GPLv3 license.
---
+-- Copyright (C) 2020 Stephan Seitz
+-- SPDX-License-Identifier: GPL-3.0-only
+
 -- Public commands and Lua API. Listener registration lives in listeners.lua,
 -- while session.lua owns stop state, history and the scheduled redraw.
 local M = {}
@@ -22,7 +19,7 @@ end
 
 function M.show_member()
   local session = dap.session()
-  if options.enabled and session and session.stopped_thread_id and state.current(session) then
+  if options.enabled and state.selected_frame(session) then
     return members.lookup(session, state.queue)
   end
   vim.notify 'Stop in a debug session and enable virtual text to inspect a member.'
@@ -47,11 +44,7 @@ end
 
 function M.disable()
   options.enabled = false
-  local session = dap.session()
-  if session then
-    state.invalidate(session)
-  end
-  M.refresh(session)
+  state.clear_values()
 end
 
 local commands = {

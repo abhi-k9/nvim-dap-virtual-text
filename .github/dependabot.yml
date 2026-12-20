@@ -1,7 +1,7 @@
 version: 2
 updates:
-  # Keep action runtimes current. Parser and query revisions move together
-  # in the regression workflow, where their compatibility can be tested.
+  # Keep actions current. Update parser and query revisions together
+  # in scripts/install-test-deps.sh and test the complete matrix.
   - package-ecosystem: github-actions
     directory: /
     schedule:

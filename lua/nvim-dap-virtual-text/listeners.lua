@@ -44,11 +44,12 @@ local function on_mutation(session, err, _, _, seq)
 end
 
 local function on_scopes(session, err, body, request, seq)
-  local frame = session.current_frame
-  if not frame or not request or frame.id ~= request.frameId or not state.current(session, seq) then
+  if not request or not state.current(session, seq) then
     return
   end
-  state.scope_result(frame, err or not body)
+  if not state.scope_result(session, request.frameId, err or not body) then
+    return
+  end
   if not err and body then
     for _, scope in ipairs(body.scopes or {}) do
       if not scope.expensive then
@@ -73,12 +74,9 @@ local function load_extra_scopes(session, frames, previous)
     -- Recursive calls share a function name but each frame has its own ID.
     if not requested[frame.id] and not frame.scopes then
       requested[frame.id] = true
-      local ok, err = pcall(session._request_scopes, session, frame)
+      local ok = pcall(session._request_scopes, session, frame)
       if not ok then
-        vim.notify_once(
-          'Could not request extra scopes. Check nvim-dap or disable all_frames. ' .. tostring(err),
-          vim.log.levels.WARN
-        )
+        vim.notify_once('Could not request extra scopes. Check nvim-dap or disable all_frames.', vim.log.levels.WARN)
         return
       end
     end
@@ -165,9 +163,7 @@ function M.install()
   dap.listeners.after.setVariable[plugin_id] = on_mutation
   dap.listeners.after.setExpression[plugin_id] = on_mutation
   dap.listeners.after.variables[plugin_id] = function(session, _, _, request, seq)
-    if options.enabled and state.uses_reference(session, request and request.variablesReference) then
-      state.queue(session, seq)
-    end
+    state.queue(session, seq, request and request.variablesReference)
   end
   dap.listeners.after.scopes[plugin_id] = on_scopes
   dap.listeners.before.stackTrace[plugin_id] = function(session, _, body)

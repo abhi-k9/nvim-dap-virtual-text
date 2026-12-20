@@ -32,14 +32,14 @@ local function render(path, expected)
   frame.source.path = path
   local count = #api.nvim_list_bufs()
   plugin.refresh(session)
-  assert(#api.nvim_list_bufs() == count, 'created a buffer for ' .. path)
+  assert(#api.nvim_list_bufs() == count, 'created a buffer for ' .. tostring(path))
   for _, buf in ipairs(api.nvim_list_bufs()) do
     if api.nvim_buf_is_loaded(buf) then
       local values = marks(buf)
       if buf == expected then
-        assert(#values == 1 and values[1][4].virt_text[1][1] == 'x = 42', path .. vim.inspect(values))
+        assert(#values == 1 and values[1][4].virt_text[1][1] == 'x = 42', tostring(path) .. vim.inspect(values))
       else
-        assert(#values == 0, path .. ' annotated ' .. api.nvim_buf_get_name(buf) .. vim.inspect(values))
+        assert(#values == 0, tostring(path) .. ' annotated ' .. api.nvim_buf_get_name(buf) .. vim.inspect(values))
       end
     end
   end
@@ -96,6 +96,9 @@ api.nvim_buf_set_name(custom, 'dap-src://17/4/' .. path)
 render(path, custom)
 session.id = 18
 render(path)
+-- A reference without a path still has a unique nvim-dap buffer name.
+api.nvim_buf_set_name(custom, 'dap-src://18/4/')
+render(nil, custom)
 frame.source.sourceReference = 0
 local alias = dir .. '/alias.lua'
 if vim.uv.fs_symlink(path, alias) then

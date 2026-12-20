@@ -1,9 +1,6 @@
---
--- config.lua
--- Copyright (C) 2020 Stephan Seitz <stephan.seitz@fau.de>
---
--- Distributed under terms of the GPLv3 license.
---
+-- Copyright (C) 2020 Stephan Seitz
+-- SPDX-License-Identifier: GPL-3.0-only
+
 -- One options table is shared by the public commands and listeners. Validate
 -- a whole update before publishing any of its fields.
 local M = {}
@@ -35,41 +32,30 @@ local M = {}
 ---@field filter_references_pattern? string|false
 ---@field display_callback? DapVirtualTextFormatter
 M.options = {
-  -- enable this plugin (the default)
   enabled = true,
-  -- Register the Ex commands listed in :help dap-virtual-text-commands.
   enable_commands = true,
-  -- Request scopes for additional frames in the stopped thread (adapter dependent).
+  -- Other frames require extra adapter requests. Selection alone uses
+  -- the scopes nvim-dap has already requested.
   all_frames = false,
-  -- prefix virtual text with comment string
   commented = false,
-  -- highlight changed values with `NvimDapVirtualTextChanged`, else always `NvimDapVirtualText`
   highlight_changed_variables = true,
-  -- highlight new variables in the same way as changed variables (if highlight_changed_variables)
   highlight_new_as_changed = false,
-  -- Show the reason for exception and data breakpoint stops.
   show_stop_reason = true,
-  -- only show virtual text at first definition (if there are multiple)
   only_first_definition = true,
-  -- Include captured references and bypass the first-definition limit.
+  -- References include repeated identifiers, overriding only_first_definition.
   all_references = false,
-  -- clear virtual text on "continue" (might cause flickering when stepping)
   clear_on_continue = false,
-  -- Maximum display cells for the formatted value (unlimited by default).
   max_value_width = nil,
   text_prefix = '',
   separator = ',',
   error_prefix = '  ',
   info_prefix = '  ',
-  -- position of virtual text, see `:h nvim_buf_set_extmark()`
+  -- Virtual lines take precedence over a fixed column and virt_text_pos.
   virt_text_pos = 'inline',
-  -- show virtual lines instead of virtual text (will flicker!)
   virt_lines = false,
   virt_lines_above = true,
-  -- Align annotations at a fixed window column, or leave nil to use virt_text_pos.
   virt_text_win_col = nil,
-  -- Skip adapter values matching this Lua pattern before invoking the formatter.
-  --- @deprecated Return nil from display_callback to omit an annotation.
+  ---@deprecated Return nil from display_callback to omit an annotation.
   filter_references_pattern = '<module',
   ---Return nil to omit a variable. nvim-dap defines the protocol types, including the
   ---scopes and variables it adds to a frame as replies arrive.

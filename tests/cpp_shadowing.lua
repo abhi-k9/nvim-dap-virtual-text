@@ -1,5 +1,4 @@
--- Run with nvim-dap and the C++ parser and its locals query on the runtime path:
--- nvim --headless -u NONE --cmd "set rtp+=.,/path/to/nvim-dap" -l tests/cpp_shadowing.lua
+-- Use the installed C++ grammar and its inherited C locals query.
 local plugin = require 'nvim-dap-virtual-text'
 local buf = vim.api.nvim_get_current_buf()
 local path = vim.fn.tempname() .. '.cpp'

@@ -1,9 +1,5 @@
---
--- scopes.lua
--- Copyright (C) 2020 Stephan Seitz <stephan.seitz@fau.de>
---
--- Distributed under terms of the GPLv3 license.
---
+-- Copyright (C) 2020 Stephan Seitz
+-- SPDX-License-Identifier: GPL-3.0-only
 
 -- A refresh shares syntax between frames. Visibility and adapter values
 -- depend on the selected instruction and must be resolved per frame.
@@ -47,11 +43,29 @@ end
 ---@field nodes TSNode[]
 ---@field definitions table<integer, boolean>
 ---@field owners table<string, boolean>
----@field names? string[] Shared only when rendering multiple frames.
+---@field scoped boolean
+---@field names? string[] Identifier text for this refresh only.
 
 ---@class DapVirtualTextCaptures
 ---@field lang string
 ---@field trees DapVirtualTextTree[]
+
+-- Multiple frames reuse identifier text. In a flat Lua chunk, the same
+-- pass tells us whether we need binding resolution at all. Unique names
+-- can go straight to the renderer without walking their syntax ancestors.
+local function index_names(buf, lang, nodes, definitions, flat_lua)
+  local names, seen = {}, {}
+  local repeated = false
+  for i, node in ipairs(nodes) do
+    local name = M.key(vim.treesitter.get_node_text(node, buf), lang)
+    names[i] = name
+    if flat_lua and definitions[i] then
+      repeated = repeated or seen[name] == true
+      seen[name] = true
+    end
+  end
+  return names, repeated
+end
 
 ---Index scope IDs once per syntax tree, including injected languages. Use
 ---parallel arrays to avoid a separate Lua object for every identifier.
@@ -100,13 +114,21 @@ function M.collect(buf, options)
       end
     end
     -- The root is the implicit outer scope, even when a query omits it.
+    local lua_chunk = lang == 'lua' and owners[root:id()]
     owners[root:id()] = nil
+    local scoped = next(owners) ~= nil
+    local flat_lua = lua_chunk and not scoped
+    local names, repeated
+    if options.all_frames or flat_lua then
+      names, repeated = index_names(buf, lang, nodes, definitions, flat_lua)
+    end
     captures.trees[#captures.trees + 1] = {
       root = root,
       nodes = nodes,
       definitions = definitions,
       owners = owners,
-      names = options.all_frames and {} or nil,
+      scoped = scoped or repeated == true,
+      names = names,
     }
   end)
   return captures
@@ -176,9 +198,22 @@ local function binding_at(declarations, depth, outer, row, col)
     return
   end
   for level = depth, outer do
-    local declaration = declarations[level]
-    if declaration and before(declaration, row, col) then
-      return declaration
+    local sites = declarations[level]
+    if sites then
+      -- Query captures arrive in source order. A second Lua local of the
+      -- same name hides the first one from this point in the block onward.
+      local lo, hi = 1, #sites
+      while lo < hi do
+        local mid = math.ceil((lo + hi) / 2)
+        if before(sites[mid], row, col) then
+          lo = mid
+        else
+          hi = mid - 1
+        end
+      end
+      if before(sites[lo], row, col) then
+        return sites[lo]
+      end
     end
   end
 end
@@ -197,7 +232,7 @@ function M.each(captures, buf, frame, variables, items, visit)
   local lang = captures.lang
   for _, tree in ipairs(captures.trees) do
     local ranks, outer
-    if next(tree.owners) then
+    if tree.scoped then
       -- DAP lines/columns start at one. Some adapters only supply the
       -- line, so use the first nonblank byte rather than column zero.
       if not col then
@@ -210,13 +245,7 @@ function M.each(captures, buf, frame, variables, items, visit)
     local candidates, bindings = {}, {}
     local names = tree.names
     for i, node in ipairs(tree.nodes) do
-      local name = names and names[i]
-      if not name then
-        name = M.key(vim.treesitter.get_node_text(node, buf), lang)
-        if names then
-          names[i] = name
-        end
-      end
+      local name = names and names[i] or M.key(vim.treesitter.get_node_text(node, buf), lang)
       local member = items and items[node:id()]
       if member or variables[name] then
         if member or not ranks then
@@ -228,7 +257,14 @@ function M.each(captures, buf, frame, variables, items, visit)
             candidates[#candidates + 1] = entry
             if tree.definitions[i] and declares(node, lang) then
               local by_depth = bindings[name] or {}
-              by_depth[depth] = by_depth[depth] or node
+              local sites = by_depth[depth]
+              if not sites then
+                by_depth[depth] = { node }
+              elseif lang == 'lua' then
+                -- In Python, for example, repeated assignments in one scope
+                -- still refer to the same local. Lua declarations are distinct.
+                sites[#sites + 1] = node
+              end
               bindings[name] = by_depth
             end
           end
