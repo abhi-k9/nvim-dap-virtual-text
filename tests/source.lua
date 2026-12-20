@@ -81,6 +81,12 @@ for _, name in ipairs(names) do
   render(literal, exact)
   render(from_fname(literal), exact)
 end
+-- A URI can carry another URL in its query. Only the leading authority
+-- belongs to the source. Neither query nor fragment is part of the filename.
+local short_uri = from_fname(path):gsub('^file:///', 'file:/')
+assert(not source.buffer {})
+assert(not source.buffer(path .. '\0junk'))
+render(short_uri .. '?ref=https://example.org', replacement)
 local remote = 'jdt+test://host/Foo[1].lua?x=%23#id'
 render(remote)
 local custom = api.nvim_create_buf(false, true)
@@ -100,6 +106,26 @@ render(path)
 api.nvim_buf_set_name(custom, 'dap-src://18/4/')
 render(nil, custom)
 frame.source.sourceReference = 0
+-- Session restoration can suppress buffer events. Recover a live source
+-- and reject stale index entries without loading a missing file.
+local restored = file 'restored'
+render(restored)
+vim.cmd('noautocmd edit! ' .. vim.fn.fnameescape(restored))
+local live = api.nvim_get_current_buf()
+vim.bo[live].filetype = 'lua'
+render(restored, live)
+api.nvim_win_set_cursor(0, { 1, 6 })
+vim.cmd('noautocmd file ' .. vim.fn.fnameescape(restored .. '.old'))
+assert(not require('nvim-dap-virtual-text.renderer').inspect(), 'suppressed rename retained inspect data')
+assert(not source.buffer(restored))
+assert(source.buffer(restored .. '.old') == live)
+local hidden = file 'hidden[1]'
+vim.cmd('noautocmd edit! ' .. vim.fn.fnameescape(hidden))
+local hidden_buf = api.nvim_get_current_buf()
+vim.bo[hidden_buf].filetype = 'lua'
+api.nvim_set_current_buf(live)
+render(hidden, hidden_buf)
+render(hidden, hidden_buf)
 local alias = dir .. '/alias.lua'
 if vim.uv.fs_symlink(path, alias) then
   render(alias, replacement)
