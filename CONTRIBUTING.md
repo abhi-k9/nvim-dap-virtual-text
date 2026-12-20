@@ -72,7 +72,7 @@ Suppose the debugger pauses inside `f(x)` with `x = 42`.
 | Area | Invariant | Tests |
 | --- | --- | --- |
 | Session | Compare values within a session, thread and frame ID. Drop pending work on resume, exit or a new stop. | [Dispatcher](tests/lifecycle.lua), [listeners](tests/listeners.lua) |
-| Source | Never create buffers for missing sources. Check aliases again after symlinks change. A positive reference identifies a session-specific `dap-src://` buffer. | [Source identity](tests/source.lua), [lookup benchmark](tests/source_benchmark.lua) |
+| Source | Never create buffers for missing sources. Check aliases after symlink changes. Test nested URLs in file URI queries and buffers restored with `:noautocmd`. A positive reference identifies a session-specific `dap-src://` buffer. | [Source identity](tests/source.lua), [lookup benchmark](tests/source_benchmark.lua) |
 | Visibility | Share captures and names within one refresh. Resolve bindings separately for each frame. | [Scope order](tests/scope_lookup.lua), [C++](tests/cpp_shadowing.lua), [Lua and Python](tests/rendering.lua) |
 | [Members](lua/nvim-dap-virtual-text/members.lua) | Share children by handle for one stop. Check frame and buffer revision before applying a reply. A successful write invalidates cached and pending lookups. | [Python and PHP](tests/members.lua) |
 | Display and [health](lua/nvim-dap-virtual-text/health.lua) | Clear only marked buffers. Discard source ranges on rename or unload. Health reads loaded scopes without sending requests. | [Annotations](tests/annotations.lua), [rendering](tests/rendering.lua), [refresh benchmark](tests/refresh_benchmark.lua) |

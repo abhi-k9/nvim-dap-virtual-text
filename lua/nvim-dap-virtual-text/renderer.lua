@@ -49,7 +49,7 @@ function M.inspect()
   local buf = api.nvim_get_current_buf()
   local data = values_at[buf]
   local pos = api.nvim_win_get_cursor(0)
-  if data and data.tick == api.nvim_buf_get_changedtick(buf) then
+  if data and data.tick == api.nvim_buf_get_changedtick(buf) and data.name == api.nvim_buf_get_name(buf) then
     for _, value in ipairs(data[pos[1] - 1] or {}) do
       if value.start_col <= pos[2] and pos[2] < value.end_col then
         return vim.lsp.util.open_floating_preview(vim.split(value.raw, '\n', { plain = true }), '', {
@@ -65,7 +65,7 @@ end
 -- Record the original value before grouping labels. Two identical labels can
 -- share one end-of-line annotation, but Inspect must work at either identifier.
 local function record_value(buf, row, col, end_row, end_col, raw)
-  values_at[buf] = values_at[buf] or { tick = api.nvim_buf_get_changedtick(buf) }
+  values_at[buf] = values_at[buf] or { tick = api.nvim_buf_get_changedtick(buf), name = api.nvim_buf_get_name(buf) }
   local locations = values_at[buf]
   for line = row, end_row do
     locations[line] = locations[line] or {}

@@ -7,7 +7,7 @@ local windows = vim.fn.has 'win32' == 1
 -- ".." lexically would change literal dollars or paths through symlinks.
 local function filename(path)
   if path:lower():match '^file:/' then
-    local host = path:match '^.-://([^/]+)'
+    local host = path:match '^%a+://([^/?#]+)'
     if host and host:lower() ~= 'localhost' and not host:match '^%a:$' and not windows then
       return path -- A remote authority is not a local Unix directory.
     end
@@ -81,7 +81,7 @@ end
 ---@param path? string
 ---@return integer?
 function M.buffer(path)
-  if not path or path == '' then
+  if type(path) ~= 'string' or path == '' or path:find('\0', 1, true) then
     return
   end
   if not initialized then
@@ -93,10 +93,18 @@ function M.buffer(path)
   end
   local buf = buffers[name]
   if buf then
-    if api.nvim_buf_is_loaded(buf) and filename(api.nvim_buf_get_name(buf)) == name then
-      return buf
+    local valid = api.nvim_buf_is_valid(buf)
+    if valid and filename(api.nvim_buf_get_name(buf)) == name then
+      return api.nvim_buf_is_loaded(buf) and buf or nil
     end
-    return
+    index(buf, not valid)
+  end
+  -- A :noautocmd edit during session restore can bypass both index events.
+  -- Check the active buffer on misses without scanning unrelated buffers.
+  local current = api.nvim_get_current_buf()
+  if filename(api.nvim_buf_get_name(current)) == name then
+    index(current, false)
+    return current
   end
   if name:match '^%a[%w+.-]+:/' then
     return
@@ -112,11 +120,11 @@ function M.buffer(path)
     return buf
   end
   if vim.fn.bufloaded(name) == 1 then
-    for candidate in pairs(names) do
+    for _, candidate in ipairs(api.nvim_list_bufs()) do
       if api.nvim_buf_is_loaded(candidate) and vim.uv.fs_realpath(api.nvim_buf_get_name(candidate)) == real then
-        if resolved[candidate] then
-          aliases[resolved[candidate]] = nil
-        end
+        -- A hidden buffer can also miss the rename event. Repair its
+        -- primary key before caching the alias, so later hits stay cheap.
+        index(candidate, false)
         aliases[real], resolved[candidate] = candidate, real
         return candidate
       end
