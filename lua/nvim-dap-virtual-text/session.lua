@@ -209,7 +209,8 @@ end
 ---Calling this with no active session clears annotations left by the previous one.
 ---@param session? dap.Session
 function M.refresh(session)
-  session = session or dap.session()
+  local focused = dap.session()
+  session = session or focused
   generation = generation + 1
 
   pending = nil
@@ -221,7 +222,7 @@ function M.refresh(session)
 
   -- nvim-dap clears the thread before a step response arrives. Explicit
   -- frame-only fixtures passed to refresh do not have a focused thread.
-  if session == dap.session() and not session.stopped_thread_id then
+  if session == focused and not session.stopped_thread_id then
     return
   end
   local stop = stops[session]
@@ -234,6 +235,7 @@ function M.refresh(session)
   local owner, selected, thread = generation, session.current_frame, session.stopped_thread_id
   local function current()
     return owner == generation
+      and dap.session() == focused
       and options.enabled
       and stops[session] == stop
       and session.current_frame == selected

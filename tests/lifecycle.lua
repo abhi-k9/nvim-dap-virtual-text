@@ -185,6 +185,22 @@ do
   assert(vim.deep_equal(marks(), { 'value = new' }))
 end
 
+-- Older DAP clients may change focus without an on_session notification.
+do
+  paused()
+  local config = require('nvim-dap-virtual-text.config').options
+  local default, focused = config.display_callback, dap.session
+  config.display_callback = function()
+    dap.session = function()
+      return nil
+    end
+    return 'stale'
+  end
+  plugin.refresh()
+  config.display_callback, dap.session = default, focused
+  assert(#marks() == 0, 'a formatter outlived the focused session')
+end
+
 -- A failed reload leaves nvim-dap's old scopes on that frame. Hide only the
 -- affected frame and accept fresh values when its next request succeeds.
 do
