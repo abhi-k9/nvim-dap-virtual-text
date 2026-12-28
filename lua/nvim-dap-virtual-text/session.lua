@@ -8,6 +8,7 @@ local options = require('nvim-dap-virtual-text.config').options
 local members = require 'nvim-dap-virtual-text.members'
 local renderer = require 'nvim-dap-virtual-text.renderer'
 local M = {}
+local generation = 0
 
 ---@class DapVirtualTextStop
 ---@field thread? integer
@@ -209,6 +210,7 @@ end
 ---@param session? dap.Session
 function M.refresh(session)
   session = session or dap.session()
+  generation = generation + 1
 
   pending = nil
   renderer.clear_virtual_text()
@@ -229,30 +231,49 @@ function M.refresh(session)
   local captures = {}
   local baseline = options.highlight_changed_variables and history[session] or nil
   local previous = baseline and baseline[session.stopped_thread_id]
+  local owner, selected, thread = generation, session.current_frame, session.stopped_thread_id
+  local function current()
+    return owner == generation
+      and options.enabled
+      and stops[session] == stop
+      and session.current_frame == selected
+      and session.stopped_thread_id == thread
+  end
   local function render(frame)
-    if frame and not failed[frame] then
+    if frame and not failed[frame] and current() then
       renderer.set_virtual_text(
         frame,
         options,
         captures,
         previous and previous[frame.id],
         members.annotations(session, frame),
-        session.id
+        session.id,
+        current
       )
     end
   end
 
   -- When source ranges overlap, the value inspector prefers the selected frame.
-  render(session.current_frame)
+  render(selected)
   local frames = extra_frames(session)
   if frames then
+    -- Stack pages may contain new tables for an ID we already rendered.
+    -- Only deduplicate within this stop. Recursive calls have distinct IDs.
+    local seen = {}
+    if selected then
+      seen[selected.id or selected] = true
+    end
     for _, frame in ipairs(frames) do
-      if frame ~= session.current_frame then
+      local key = frame.id or frame
+      if not seen[key] then
+        seen[key] = true
         render(frame)
       end
     end
   end
-  renderer.render_stop_reason(stops[session], options, session.id)
+  if current() then
+    renderer.render_stop_reason(stop, options, session.id)
+  end
 end
 
 function M.queue(session, seq, ref)

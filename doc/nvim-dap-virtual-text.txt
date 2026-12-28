@@ -78,8 +78,10 @@ Activation and scope ~
   all_frames = false            Experimental. Include other frames of the
                                 stopped thread when the adapter supplies
                                 scopes and source locations. Recursive calls
-                                have separate frame IDs. When labels overlap,
-                                Inspect prefers the selected frame.
+                                have separate frame IDs. Each ID is rendered
+                                once per refresh. The selected frame takes
+                                priority over repeated stack entries and
+                                overlapping values in Inspect.
   clear_on_continue = false     Keep values visible between stops. Set to true
                                 to clear on resume, which can flicker on steps.
   highlight_changed_variables   Defaults to true. Highlight changed values
@@ -124,6 +126,8 @@ Custom formatter ~
   The callback receives the DAP variable, buffer number, DAP stack frame,
   Tree-sitter node and active options. If the callback raises an error or
   returns an unexpected type, the plugin skips that value and warns once.
+  Keep formatters read-only. An edit, frame switch or nested refresh
+  during formatting can invalidate the current set of positions.
 
   To replace the deprecated pattern filter, set filter_references_pattern to
   false and omit unwanted variables in the callback. >lua

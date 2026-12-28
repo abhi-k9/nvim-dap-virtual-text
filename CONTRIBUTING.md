@@ -69,6 +69,10 @@ Suppose the debugger pauses inside `f(x)` with `x = 42`.
 
 ## State and regression coverage
 
+Run `./scripts/test.sh tests/lifecycle.lua` for overlapping stack pages and
+a nested refresh. Run `./scripts/test.sh tests/rendering.lua` for source
+edits inside a formatter. A superseded pass must stop before placing marks.
+
 | Area | Invariant | Tests |
 | --- | --- | --- |
 | Session | Compare values within a session, thread and frame ID. Drop pending work on resume, exit or a new stop. | [Dispatcher](tests/lifecycle.lua), [listeners](tests/listeners.lua) |

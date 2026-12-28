@@ -32,6 +32,18 @@ local function render(lang, lines, row, col, variables, opts, commentstring)
   return api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })
 end
 local x = { { name = 'x', value = '42' } }
+-- A user formatter can synchronously edit the source while computing the
+-- label. Discard positions collected from the previous tree.
+local default_display = require('nvim-dap-virtual-text.config').options.display_callback
+local edited = render('lua', { 'local x = 1' }, 1, 8, x, {
+  display_callback = function(_, buf)
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '' })
+    return 'stale'
+  end,
+})
+assert(#edited == 0)
+plugin.setup { display_callback = default_display }
+
 local lua = { 'local x = 1', 'local function f(x)', '  return x', 'end', 'print(x)' }
 local python = { 'x = 1', 'def f(x):', '    return x', 'print(x)' }
 for lang, lines in pairs { lua = lua, python = python } do

@@ -152,6 +152,39 @@ do
   assert(#marks() == 0, 'manual refresh restored an exited thread')
 end
 
+-- An adapter can return a fresh table for a frame already selected by
+-- nvim-dap. Repeated IDs belong to one stop, even when paged replies overlap.
+do
+  local s = paused { all_frames = true }
+  local copy = vim.deepcopy(s.current_frame)
+  copy.scopes[1].variables[1].value = 'stale'
+  local caller = vim.deepcopy(copy)
+  caller.id = 2
+  caller.scopes[1].variables[1].value = 'caller'
+  s.threads[1].frames = { copy, caller, vim.deepcopy(caller) }
+  plugin.refresh()
+  local labels = marks()
+  table.sort(labels)
+  assert(vim.deep_equal(labels, { 'value = caller', 'value = old' }), vim.inspect(labels))
+end
+
+-- The callback can synchronously trigger another refresh. Its old pass
+-- must not append a label after the replacement has finished.
+do
+  local s = paused()
+  local config = require('nvim-dap-virtual-text.config').options
+  local default = config.display_callback
+  config.display_callback = function()
+    config.display_callback = default
+    s.current_frame = vim.deepcopy(s.current_frame)
+    s.current_frame.scopes[1].variables[1].value = 'new'
+    plugin.refresh()
+    return 'stale'
+  end
+  plugin.refresh()
+  assert(vim.deep_equal(marks(), { 'value = new' }))
+end
+
 -- A failed reload leaves nvim-dap's old scopes on that frame. Hide only the
 -- affected frame and accept fresh values when its next request succeeds.
 do

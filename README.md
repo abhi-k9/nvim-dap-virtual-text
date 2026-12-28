@@ -73,6 +73,11 @@ until you pause the debugger.
 
 ## Configure the display
 
+By default only the selected frame is annotated. Set `all_frames = true`
+to include callers in the stopped thread. The selected frame wins when
+stack pages repeat an ID. Separate calls to a recursive function can
+still show different values on the same line.
+
 Pass options to your setup call. This example comments end-of-line labels,
 limits each formatted value to 60 display cells and clears labels on resume.
 

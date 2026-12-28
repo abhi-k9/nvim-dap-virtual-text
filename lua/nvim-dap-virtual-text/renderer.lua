@@ -9,7 +9,7 @@ local api = vim.api
 local scopes = require 'nvim-dap-virtual-text.scopes'
 
 local hl_namespace = api.nvim_create_namespace 'nvim-dap-virtual-text'
--- set_mark records each touched buffer so cleanup scales with the displayed frames.
+-- Track touched buffers so cleanup scales with the displayed frames.
 local marked_buffers = {}
 local reason_mark
 -- Inspect uses source byte ranges and the raw adapter value even when the
@@ -65,6 +65,8 @@ end
 -- Record the original value before grouping labels. Two identical labels can
 -- share one end-of-line annotation, but Inspect must work at either identifier.
 local function record_value(buf, row, col, end_row, end_col, raw)
+  -- Register before drawing so interrupted passes also clear inspection data.
+  marked_buffers[buf] = true
   values_at[buf] = values_at[buf] or { tick = api.nvim_buf_get_changedtick(buf), name = api.nvim_buf_get_name(buf) }
   local locations = values_at[buf]
   for line = row, end_row do
@@ -95,9 +97,7 @@ local function format_value(variable, buf, frame, node, options)
     vim.notify_once('display_callback failed or returned a value other than a string or nil.', vim.log.levels.WARN)
     return
   end
-  if text then
-    return options.text_prefix .. comment(buf, compact(text, options.max_value_width), options)
-  end
+  return text
 end
 
 local function draw_line(buf, row, labels, options)
@@ -144,7 +144,8 @@ end
 ---@param last_scopes? table Previous stop's scopes for this session, thread and frame ID.
 ---@param members? DapVirtualTextMembers Member nodes and values saved by members.lookup for this frame.
 ---@param session_id? integer
-function M.set_virtual_text(stackframe, options, cache, last_scopes, members, session_id)
+---@param current fun(): boolean Is this still the active refresh?
+function M.set_virtual_text(stackframe, options, cache, last_scopes, members, session_id, current)
   if not stackframe or not stackframe.scopes then
     return
   end
@@ -176,6 +177,7 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members, se
   local grouped = options.all_references
     and (options.virt_lines or options.virt_text_win_col or options.virt_text_pos ~= 'inline')
   local lines, ranges = {}, {}
+  local tick, name_before = api.nvim_buf_get_changedtick(buf), api.nvim_buf_get_name(buf)
 
   local function annotate(node, name, member)
     local variable = member and member.variable or variables[name]
@@ -211,9 +213,21 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members, se
       and variable.value ~= (previous and previous.value)
       and (options.highlight_new_as_changed or previous)
     local text = format_value(variable, buf, stackframe, node, options)
+    -- A custom formatter can edit the source, disable the plugin or trigger
+    -- a nested refresh. Never publish captured offsets in the new context.
+    if
+      not current()
+      or not api.nvim_buf_is_loaded(buf)
+      or api.nvim_buf_get_changedtick(buf) ~= tick
+      or api.nvim_buf_get_name(buf) ~= name_before
+    then
+      cache[buf] = false
+      return false
+    end
     if not text then
       return
     end
+    text = options.text_prefix .. comment(buf, compact(text, options.max_value_width), options)
     record_value(buf, row, col, end_row, end_col, variable.value)
 
     local labels = lines[row] or {}
@@ -239,7 +253,9 @@ function M.set_virtual_text(stackframe, options, cache, last_scopes, members, se
     })
   end
 
-  scopes.each(captures, buf, stackframe, variables, member_items, annotate)
+  if scopes.each(captures, buf, stackframe, variables, member_items, annotate) == false then
+    return
+  end
   local function draw()
     for row, labels in pairs(lines) do
       draw_line(buf, row, labels, options)

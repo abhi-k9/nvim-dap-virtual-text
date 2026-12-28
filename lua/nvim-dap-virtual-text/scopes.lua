@@ -225,7 +225,8 @@ end
 ---@param frame dap.StackFrame
 ---@param variables table<string,dap.Variable>
 ---@param items? table<string, {node: TSNode, variable: dap.Variable}>
----@param visit function
+---@param visit function Return false to abort traversal after a source or session change.
+---@return false?
 function M.each(captures, buf, frame, variables, items, visit)
   local row = (frame.line or 1) - 1
   local col
@@ -249,7 +250,9 @@ function M.each(captures, buf, frame, variables, items, visit)
       local member = items and items[node:id()]
       if member or variables[name] then
         if member or not ranks then
-          visit(node, name, member)
+          if visit(node, name, member) == false then
+            return false
+          end
         else
           local depth = M.scope_rank(node, tree, ranks)
           if depth then
@@ -282,13 +285,17 @@ function M.each(captures, buf, frame, variables, items, visit)
       local selected = active[entry.name]
       local binding = binding_at(by_depth, entry.depth, outer, entry.node:start())
       if not selected or selected == binding then
-        visit(entry.node, entry.name)
+        if visit(entry.node, entry.name) == false then
+          return false
+        end
       end
     end
   end
   -- Explicit member expressions may not appear in the locals query.
   for _, item in pairs(items or {}) do
-    visit(item.node, item.variable.name, item)
+    if visit(item.node, item.variable.name, item) == false then
+      return false
+    end
   end
 end
 
